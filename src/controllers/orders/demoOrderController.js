@@ -14,6 +14,7 @@ const CONTRACT_SIZE_XAUUSD = 100; // Contract size for gold
 const CONTRACT_SIZE_SILVER = 5000; // Contract size for silver
 const CONTRACT_SIZE_COPPER = 2300; // Contract size for copper
 const CONTRACT_SIZE_BINANCE = 1; // Contract size for Binance
+const CONTRACT_SIZE_DXY = 1000; // Contract size for DXY
 const B_PAIR  = ["US30USD", "BTCUSD", "ETHUSD"];
 
 
@@ -65,7 +66,7 @@ const placeOrder = async (req, res) => {
 
     const rawSymbol = symbol.toUpperCase().replace("/", "");
     const contractSize = (symbol.toUpperCase() === 'XAU/USD' || symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-    (symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+    (symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (symbol.toUpperCase() ==='DXY' || symbol.toUpperCase() ==='US/OIL' || symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
 
     // Validate required fields
     if (!user_id || !symbol || !type || !lot_size) {
@@ -229,7 +230,7 @@ const placeOrder = async (req, res) => {
         // const rawSymbol = symbol.toUpperCase().replace("/", ""); // ! ADD '/' To the B_PAIR
         const jpyPairs = ['USD/JPY', 'EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'NZD/JPY', 'CAD/JPY', 'CHF/JPY']; // !JPY pairs
         const B_PAIR = ['US30USD', "BTCUSD", "ETHUSD"]; // !BINANCE PAIRS
-        const isJpy = jpyPairs.includes(symbol) || symbol === 'XAU/USD' || symbol === 'XPD/USD' || symbol === 'XAG/USD' || symbol === 'XCU/USD'  // !Gold, Silver, Copper and paladium
+        const isJpy = jpyPairs.includes(symbol) || symbol === 'XAU/USD' || symbol === 'XPD/USD' || symbol === 'XPT/USD' || symbol === 'XAG/USD' || symbol === 'XCU/USD' || symbol === 'DXY' || symbol === 'US/OIL' || symbol === 'UK/OIL'  // !Gold, Silver, Copper and paladium
         
         const pipValue = isJpy ? 0.01 : B_PAIR.includes(rawSymbol) ? 1 : 0.0001;
 
@@ -696,8 +697,8 @@ const closeOrder = async (req, res) => {
     const rawSymbol = order.symbol.toUpperCase().replace("/", "");
 
     // Calculate PnL
-    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || (order.symbol.toUpperCase() === "XPD/USD")) ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-     (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (order.symbol.toUpperCase() === "XCU/USD") ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+    (order.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
     const units = order.lot_size * contractSize;
     
     let pnl = 0;
@@ -795,9 +796,10 @@ const updateTpSl = async (req, res) => {
 
     let contractSize = 100000;
     const cleanSymbol = order.symbol.split(":").pop().replace("/", "").toUpperCase();
-    if (cleanSymbol === 'XAUUSD' || cleanSymbol === 'XPDUSD') contractSize = 100;
+    if (cleanSymbol === 'XAUUSD' || cleanSymbol === 'XPDUSD' || cleanSymbol === 'XPTUSD') contractSize = 100;
     if (cleanSymbol === 'XCUUSD') contractSize = 2300;
     if (cleanSymbol === 'XAGUSD') contractSize = 5000;
+    if (cleanSymbol === 'DXY' || cleanSymbol ==='USOIL' || cleanSymbol ==='UKOIL' ) contractSize = 1000;
     if (['BTCUSD', 'ETHUSD', 'US30USD'].includes(cleanSymbol)) contractSize = 1;
 
     let currentPnL = 0;
@@ -955,7 +957,7 @@ const updateTpSl = async (req, res) => {
 
         const isJpy =
           jpyPairs.includes(symbol) ||
-          ['XAU/USD', 'XPD/USD', 'XAG/USD', 'XCU/USD'].includes(symbol);
+          ['XAU/USD', 'XPD/USD', 'XAG/USD', 'XCU/USD', 'XPT/USD', 'DXY', 'US/OIL', 'UK/OIL'].includes(symbol);
 
         const pipValue = isJpy ? 0.01 : B_PAIR.includes(rawSymbol) ? 1 : 0.0001;
 
@@ -1288,8 +1290,8 @@ const demoProcessPendingLimitOrders = async () => {
     const conversionRateUsed = getUsdConversionRate(quote);
     console.log("Conversion Rate",conversionRateUsed);
     const rawSymbol = order.symbol.toUpperCase().replace("/", "")
-    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : (order.symbol.toUpperCase() === "XCU/USD") ? CONTRACT_SIZE_COPPER :
-    B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE : (order.symbol.toUpperCase() === "XAG/USD") ? CONTRACT_SIZE_SILVER : CONTRACT_SIZE;
+    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+    order.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER: order.symbol.toUpperCase() === 'XCU/USD'  ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
     const usedMargin = (order.lot_size * contractSize * realEntryPrice) / conversionRateUsed / LEVERAGE;
 
     // entry_time stays as originally set (request time)
@@ -1354,8 +1356,9 @@ const demoProcessTpSlForActiveOrders = async () => {
     const rawSymbol = order.symbol.toUpperCase().replace("/", "")
 
     // Compute PnL
-    const contractSize = (order.symbol && order.symbol.toUpperCase() === 'XAU/USD' || (order.symbol.toUpperCase() === "XPD/USD")) ? CONTRACT_SIZE_XAUUSD : (order.symbol.toUpperCase() === 'XAG/USD') ? 
-    CONTRACT_SIZE_SILVER : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE : (order.symbol.toUpperCase() === "XCU/USD") ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+    const contractSize = (order.symbol && order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : 
+    B_PAIR.includes(order.symbol.toUpperCase().replace("/", "")) ? CONTRACT_SIZE_BINANCE : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY :
+    (order.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
     const units = parseFloat(order.lot_size) * contractSize;
     const entryPriceNum = parseFloat(order.entry_price);
     const exitPriceNum = parseFloat(exitPrice);
@@ -1422,10 +1425,11 @@ const demoProcessPnLTpSlForActiveOrders = async () => {
     const rawSymbol = order.symbol.toUpperCase().replace("/", "")
 
     const contractSize =
-      (symbol === 'XAU/USD' || symbol === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD :
+      (symbol === 'XAU/USD' || symbol === 'XPD/USD' || order.symbol === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD :
       (symbol === 'XAG/USD') ? CONTRACT_SIZE_SILVER :
       (symbol === 'XCU/USD') ? CONTRACT_SIZE_COPPER :
-      B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+      (symbol === 'DXY' || symbol ==='US/OIL' || symbol ==='UK/OIL') ? CONTRACT_SIZE_DXY :
+      B_PAIR.includes(symbol.replace("/", "")) ? CONTRACT_SIZE_BINANCE :
       CONTRACT_SIZE;
 
     const units = lot * contractSize;
@@ -1537,8 +1541,19 @@ const demoAutoSquareOffUser = async (user_id) => {
     const decimals = order.symbol === 'XAU/USD' ? 2 : 5;
     const exitPrice = parseFloat(currentPrice.toFixed(decimals));
 
-    const contractSize = (order.symbol && order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ?
-    CONTRACT_SIZE_BINANCE : order.symbol.toUpperCase() === "XAG/USD" ? CONTRACT_SIZE_SILVER : order.symbol.toUpperCase() === 'XCU/USD' ? CONTRACT_SIZE_COPPER :  CONTRACT_SIZE;
+            const contractSize =
+              normalizedSymbol === "XAU/USD" || normalizedSymbol === "XPD/USD" || normalizedSymbol === "XPT/USD"
+                ? CONTRACT_SIZE_XAUUSD
+                : B_PAIR.includes(rawSymbol)
+                ? CONTRACT_SIZE_BINANCE
+                : normalizedSymbol === "XAG/USD"
+                ? CONTRACT_SIZE_SILVER
+                : normalizedSymbol === "XCU/USD"
+                ? CONTRACT_SIZE_COPPER
+                : normalizedSymbol === "DXY" || normalizedSymbol ==='US/OIL' ||normalizedSymbol ==='UK/OIL'
+                ? CONTRACT_SIZE_DXY
+                : CONTRACT_SIZE;
+
     const units = parseFloat(order.lot_size) * contractSize;
     const entryPriceNum = parseFloat(order.entry_price);
 
@@ -1638,8 +1653,8 @@ const closeAllTrades = async (req, res) => {
 
         // PnL Calculation
         const contractSize =
-          trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD" ? CONTRACT_SIZE_XAUUSD : trade.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER :
-          B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE : trade.symbol.toUpperCase() === "XCU/USD" ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+          (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD") ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE
+          : (trade.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (trade.symbol.toUpperCase() ==='DXY' || trade.symbol.toUpperCase() ==='US/OIL' || trade.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
         const units = trade.lot_size * contractSize;
 
         let pnl = 0;
@@ -1771,8 +1786,8 @@ async function closeTradesByCondition(user_id, condition) {
       const rawSymbol = trade.symbol.toUpperCase().replace('/', '');
 
       const contractSize =
-        trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === 'XPD/USD' ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-        trade.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER : trade.symbol.toUpperCase() === 'XCU/USD' ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+        (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD") ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE : 
+        trade.symbol.toUpperCase() === "XAG/USD" ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (trade.symbol.toUpperCase() ==='DXY' || trade.symbol.toUpperCase() ==='US/OIL' || trade.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
       const units = trade.lot_size * contractSize;
 
       let pnl = 0;
@@ -1862,7 +1877,7 @@ async function closeTradesByType(user_id, type) {
 
       // Contract size
       const contractSize =
-        (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD")
+        (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD" || trade.symbol.toUpperCase === 'XPT/USD')
           ? CONTRACT_SIZE_XAUUSD
           : B_PAIR.includes(rawSymbol)
           ? CONTRACT_SIZE_BINANCE
@@ -1870,6 +1885,8 @@ async function closeTradesByType(user_id, type) {
           ? CONTRACT_SIZE_SILVER
           : trade.symbol.toUpperCase() === "XCU/USD"
           ? CONTRACT_SIZE_COPPER
+          : trade.symbol.toUpperCase() === "DXY" || trade.symbol.toUpperCase() ==='US/OIL'|| trade.symbol.toUpperCase() ==='UK/OIL'
+          ? CONTRACT_SIZE_DXY
           : CONTRACT_SIZE;
 
       const units = trade.lot_size * contractSize;

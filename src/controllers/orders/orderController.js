@@ -14,9 +14,16 @@ const CONTRACT_SIZE_XAUUSD = 100; // Contract size for gold
 const CONTRACT_SIZE_BINANCE = 1  // Contract size for BINANCE pairs
 const CONTRACT_SIZE_SILVER = 5000; // Contract size for Silver
 const CONTRACT_SIZE_COPPER = 2300; // Contract size for Copper
+const CONTRACT_SIZE_DXY = 1000; // Contract size for DXY
 const B_PAIR  = ["US30USD", "BTCUSD", "ETHUSD"]; // Crypto pairs
 
-
+const toMySQLDateTime = (dt) => {
+  if (!dt || typeof dt !== 'string') return dt;
+  if (dt.includes('T')) {
+    return dt.replace('T', ' ').replace('.000Z', '').replace('Z', '');
+  }
+  return dt;
+};
 
 const ALWAYS_OPEN = ["BTCUSD","ETHUSD"];
 
@@ -57,16 +64,21 @@ const placeOrder = async (req, res) => {
 
   try {
     const user_id = req.user.user_id || req.user.id;
-    let { symbol, type, lot_size, take_profit, stop_loss, tp_pnl, sl_pnl, order_type } = req.body;
+    let { symbol, type, lot_size, take_profit, stop_loss, tp_pnl, sl_pnl, order_type, trade_source } = req.body;
     symbol = normalizeSymbol(symbol, 'SLASH');
     console.log(tp_pnl, sl_pnl);
+
+    // Normalize trade_source — must be either 'website' or 'mobile_app'
+    const ALLOWED_TRADE_SOURCES = ["website", "mobile_app"];
+    const normalizedTradeSource = trade_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validTradeSource = ALLOWED_TRADE_SOURCES.includes(normalizedTradeSource) ? normalizedTradeSource : "website";
 
     const [,quoteCurrency] = symbol.split('/');
     const conversionRateUsed = getUsdConversionRate(quoteCurrency);
 
     const rawSymbol = symbol.toUpperCase().replace("/", "");
-    const contractSize = (symbol.toUpperCase() === 'XAU/USD' || symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-    (symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+    const contractSize = (symbol.toUpperCase() === 'XAU/USD' || symbol.toUpperCase() === 'XPD/USD' || symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+    (symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (symbol.toUpperCase() ==='DXY' || symbol.toUpperCase() ==='US/OIL' || symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
 
     // Validate required fields
     if (!user_id || !symbol || !type || !lot_size) {
@@ -229,7 +241,7 @@ const placeOrder = async (req, res) => {
         // const rawSymbol = symbol.toUpperCase().replace("/", ""); // ! ADD '/' To the B_PAIR
         const jpyPairs = ['USD/JPY', 'EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'NZD/JPY', 'CAD/JPY', 'CHF/JPY']; // !JPY pairs
         const B_PAIR = ['US30USD', "BTCUSD", "ETHUSD"]; // !BINANCE PAIRS
-        const isJpy = jpyPairs.includes(symbol) || symbol === 'XAU/USD' || symbol === 'XPD/USD' || symbol === 'XAG/USD' || symbol === 'XCU/USD'  // !Gold, Silver, Copper and paladium
+        const isJpy = jpyPairs.includes(symbol) || symbol === 'XAU/USD' || symbol === 'XPD/USD' || symbol === 'XPT/USD' || symbol === 'XAG/USD' || symbol === 'XCU/USD' || symbol === 'DXY' || symbol === 'US/OIL' || symbol === 'UK/OIL'  // !Gold, Silver, Copper and paladium
         
         const pipValue = isJpy ? 0.01 : B_PAIR.includes(rawSymbol) ? 1 : 0.0001;
 
@@ -326,6 +338,16 @@ const placeOrder = async (req, res) => {
         });
       }
       const trigger_price = parseFloat(req.body.trigger_price);
+
+      // Validate trigger price
+      if (!isFinite(trigger_price) || trigger_price <= 0) {
+        return res.status(400).json({
+          status: 'error',
+          error: 'INVALID_TRIGGER_PRICE',
+          message: 'Trigger price must be greater than 0.'
+        });
+      }
+
       // 1forge price
       if (type.toUpperCase() === 'BUY') {
         if (!(trigger_price < currentPrice)) {
@@ -372,6 +394,7 @@ const placeOrder = async (req, res) => {
         0.00, // commission
         0.00, // user_balance_after_trade
         null, // closed_by
+        validTradeSource, // trade_source: website or mobile_app
         entryTime // created_at
       ];
 
@@ -380,8 +403,8 @@ const placeOrder = async (req, res) => {
           user_id, symbol, type, order_type, lot_size, leverage, entry_price, entry_time,
           exit_price, exit_time, used_margin, pnl, take_profit, stop_loss, tp_pnl, sl_pnl,
           tp_updated_at, sl_updated_at, order_status, fee, is_referral_code_added,
-          swap, commission, user_balance_after_trade, closed_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          swap, commission, user_balance_after_trade, closed_by, trade_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         insertData
       );
 
@@ -479,6 +502,7 @@ const placeOrder = async (req, res) => {
         0.00, // commission
         0.00, // user_balance_after_trade
         null, // closed_by
+        validTradeSource, // trade_source: website or mobile_app
         entryTime // created_at
       ];
 
@@ -487,8 +511,8 @@ const placeOrder = async (req, res) => {
           user_id, symbol, type, order_type, lot_size, leverage, entry_price, entry_time,
           exit_price, exit_time, used_margin, pnl, take_profit, stop_loss, tp_pnl, sl_pnl,
           tp_updated_at, sl_updated_at, order_status, fee, is_referral_code_added,
-          swap, commission, user_balance_after_trade, closed_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          swap, commission, user_balance_after_trade, closed_by, trade_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         insertData
       );
 
@@ -541,6 +565,7 @@ const placeOrder = async (req, res) => {
       0.00, // commission
       0.00, // user_balance_after_trade
       null, // closed_by
+      validTradeSource, // trade_source: website or mobile_app
       entryTime // created_at
     ];
 
@@ -550,8 +575,8 @@ const placeOrder = async (req, res) => {
         user_id, symbol, type, order_type, lot_size, leverage, entry_price, entry_time,
         exit_price, exit_time, used_margin, pnl, take_profit, stop_loss, tp_pnl, sl_pnl,
         tp_updated_at, sl_updated_at, order_status, fee, is_referral_code_added,
-        swap, commission, user_balance_after_trade, closed_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        swap, commission, user_balance_after_trade, closed_by, trade_source, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       insertData
     );
 
@@ -676,8 +701,8 @@ const getOrderById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const [rows] = await queryDatabase(
-      `SELECT trade_id, user_id, symbol, type, lot_size, entry_price, entry_time, exit_time, exit_price, used_margin, pnl, take_profit, stop_loss, tp_pnl, sl_pnl, order_status FROM ${TABLES.LIVE_USERS_ORDERS} WHERE trade_id = ?`,
+     const [rows] = await queryDatabase(
+      `SELECT trade_id, user_id, symbol, type, lot_size, entry_price, entry_time, exit_time, exit_price, used_margin, pnl, take_profit, stop_loss, tp_pnl, sl_pnl, order_status, trade_source FROM ${TABLES.LIVE_USERS_ORDERS} WHERE trade_id = ?`,
       [id]
     );
 
@@ -710,7 +735,12 @@ const closeOrder = async (req, res) => {
   // let conversionRateUsed = 1;
   try {
     const { id } = req.params;
-    const { user_id } = req.body;
+    const { user_id, close_source } = req.body;
+
+    // Normalize close_source — must be either 'website' or 'mobile_app'
+    const ALLOWED_CLOSE_SOURCES = ["website", "mobile_app"];
+    const normalizedCloseSource = close_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validCloseSource = ALLOWED_CLOSE_SOURCES.includes(normalizedCloseSource) ? normalizedCloseSource : "website";
 
     // Get order details
     const [orderRows] = await queryDatabase(
@@ -727,6 +757,40 @@ const closeOrder = async (req, res) => {
     }
 
     const order = orderRows[0];
+
+    // =====================
+    // Close Pending Order
+    // =====================
+    if (order.order_status === "pending") {
+
+      if (!isForexMarketOpen(order.symbol)) {
+        return res.status(400).json({
+          status: "error",
+          message: "Market is closed. You can close pending position when market opens"
+        });
+      }
+
+      const exitTime = toUTC();
+
+      await queryDatabase(
+        `UPDATE ${TABLES.LIVE_USERS_ORDERS}
+        SET order_status = ?, exit_time = ?, closed_by = ?, close_source = ?
+        WHERE trade_id = ? AND user_id = ?`,
+        ["pending_close", exitTime, "user", validCloseSource, id, user_id]
+      );
+
+      return res.json({
+        status: "success",
+        message: "Pending Position closed successfully",
+        data: {
+          trade_id: id,
+          order_status: "pending_close",
+          exit_time: exitTime,
+          trade_source: order.trade_source || "website",
+          close_source: validCloseSource
+        }
+      });
+    }
 
     if(!isForexMarketOpen(order.symbol)){
       return res.status(400).json({
@@ -781,8 +845,8 @@ const closeOrder = async (req, res) => {
 
     const rawSymbol = order.symbol.toUpperCase().replace("/", "");
     // Calculate PnL
-    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-    (order.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : CONTRACT_SIZE;
+    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+    (order.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
     const units = order.lot_size * contractSize;
     
     let pnl = 0;
@@ -800,9 +864,9 @@ const closeOrder = async (req, res) => {
     const exitTime = toUTC();
     const [updateResult] = await queryDatabase(
       `UPDATE ${TABLES.LIVE_USERS_ORDERS} 
-       SET exit_price = ?, exit_time = ?, pnl = ?, order_status = 'cancelled', closed_by = 'user'
+       SET exit_price = ?, exit_time = ?, pnl = ?, order_status = 'cancelled', closed_by = 'user', close_source = ?
        WHERE trade_id = ?`,
-      [exitPrice, exitTime, pnl, id]
+      [exitPrice, exitTime, pnl, validCloseSource, id]
     );
 
     res.json({
@@ -813,7 +877,9 @@ const closeOrder = async (req, res) => {
         exit_price: exitPrice,
         exit_time: exitTime,
         pnl: pnl,
-        order_status: 'cancelled'
+        order_status: 'cancelled',
+        trade_source: order.trade_source || "website",
+        close_source: validCloseSource
       }
     });
 
@@ -825,7 +891,8 @@ const closeOrder = async (req, res) => {
       message: 'Failed to close position' 
     });
   }
-};
+};  
+
 
 /**
  * Update Take Profit or Stop Loss
@@ -880,9 +947,10 @@ const updateTpSl = async (req, res) => {
 
     let contractSize = 100000;
     const cleanSymbol = order.symbol.split(":").pop().replace("/", "").toUpperCase();
-    if (cleanSymbol === 'XAUUSD' || cleanSymbol === 'XPDUSD') contractSize = 100;
+    if (cleanSymbol === 'XAUUSD' || cleanSymbol === 'XPDUSD' || cleanSymbol === 'XPTUSD') contractSize = 100;
     if (cleanSymbol === 'XCUUSD') contractSize = 2300;
     if (cleanSymbol === 'XAGUSD') contractSize = 5000;
+    if (cleanSymbol === 'DXY' || cleanSymbol ==='USOIL' || cleanSymbol ==='UKOIL' ) contractSize = 1000;
     if (['BTCUSD', 'ETHUSD', 'US30USD'].includes(cleanSymbol)) contractSize = 1;
 
     let currentPnL = 0;
@@ -1040,7 +1108,7 @@ const updateTpSl = async (req, res) => {
 
         const isJpy =
           jpyPairs.includes(symbol) ||
-          ['XAU/USD', 'XPD/USD', 'XAG/USD', 'XCU/USD'].includes(symbol);
+          ['XAU/USD', 'XPD/USD', 'XAG/USD', 'XCU/USD', 'XPT/USD', 'DXY', 'US/OIL', 'UK/OIL'].includes(symbol);
 
         const pipValue = isJpy ? 0.01 : B_PAIR.includes(rawSymbol) ? 1 : 0.0001;
 
@@ -1333,6 +1401,7 @@ const getOrdersByUserID = async (req, res) => {
     let query = `
       SELECT * FROM ${TABLES.LIVE_USERS_ORDERS}
       WHERE user_id = ?
+      AND is_hidden = 0
     `;
     const params = [user_id];
 
@@ -1421,8 +1490,8 @@ const processPendingLimitOrders = async () => {
     console.log("Conversion Rate",conversionRateUsed);
 
     const rawSymbol = order.symbol.toUpperCase().replace("/", "");
-    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-    order.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER: order.symbol.toUpperCase() === 'XCU/USD' ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+    order.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER: order.symbol.toUpperCase() === 'XCU/USD'  ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
     const usedMargin = (order.lot_size * contractSize * realEntryPrice) / conversionRateUsed / LEVERAGE;
 
      // IB Commission Calculation
@@ -1492,8 +1561,8 @@ const processTpSlForActiveOrders = async () => {
 
 
     // Compute PnL
-    const contractSize = (order.symbol && order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD : 
-    B_PAIR.includes(order.symbol.toUpperCase().replace("/", "")) ? CONTRACT_SIZE_BINANCE : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER :
+    const contractSize = (order.symbol && order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : 
+    B_PAIR.includes(order.symbol.toUpperCase().replace("/", "")) ? CONTRACT_SIZE_BINANCE : (order.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY :
     (order.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
     const units = parseFloat(order.lot_size) * contractSize;
     const entryPriceNum = parseFloat(order.entry_price);
@@ -1549,9 +1618,10 @@ const processPnLTpSlForActiveOrders = async () => {
     const symbol = order.symbol.toUpperCase();
 
     const contractSize =
-      (symbol === 'XAU/USD' || symbol === 'XPD/USD') ? CONTRACT_SIZE_XAUUSD :
+      (symbol === 'XAU/USD' || symbol === 'XPD/USD' || order.symbol === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD :
       (symbol === 'XAG/USD') ? CONTRACT_SIZE_SILVER :
       (symbol === 'XCU/USD') ? CONTRACT_SIZE_COPPER :
+      (symbol === 'DXY' || symbol ==='US/OIL' || symbol ==='UK/OIL') ? CONTRACT_SIZE_DXY :
       B_PAIR.includes(symbol.replace("/", "")) ? CONTRACT_SIZE_BINANCE :
       CONTRACT_SIZE;
 
@@ -1768,7 +1838,7 @@ const autoSquareOffUser = async (user_id) => {
         const exitPrice = Number(currentPrice.toFixed(decimals));
 
         const contractSize =
-          normalizedSymbol === "XAU/USD" || normalizedSymbol === "XPD/USD"
+          normalizedSymbol === "XAU/USD" || normalizedSymbol === "XPD/USD" || normalizedSymbol === "XPT/USD"
             ? CONTRACT_SIZE_XAUUSD
             : B_PAIR.includes(rawSymbol)
             ? CONTRACT_SIZE_BINANCE
@@ -1776,6 +1846,8 @@ const autoSquareOffUser = async (user_id) => {
             ? CONTRACT_SIZE_SILVER
             : normalizedSymbol === "XCU/USD"
             ? CONTRACT_SIZE_COPPER
+            : normalizedSymbol === "DXY" || normalizedSymbol ==='US/OIL' ||normalizedSymbol ==='UK/OIL'
+            ? CONTRACT_SIZE_DXY
             : CONTRACT_SIZE;
 
         const lotSize = Number(order.lot_size || 0);
@@ -1889,10 +1961,54 @@ const autoSquareOffUser = async (user_id) => {
 // update order history 
 
 // Update order by trade_id
+// const updateOrder = async (req, res) => {
+//   try {
+//     const { id } = req.params;
+//     const { lot_size, type, entry_price, stop_loss, take_profit, tp_pnl, sl_pnl, exit_price, exit_time, pnl, order_status, closed_by } = req.body;
+
+//     const [rows] = await queryDatabase(
+//       `SELECT * FROM ${TABLES.LIVE_USERS_ORDERS} WHERE trade_id = ?`,
+//       [id]
+//     );
+
+//     if (rows.length === 0) {
+//       return res.status(404).json({ status: "error", message: "Order not found" });
+//     }
+
+//     const existingOrder = rows[0];
+
+//     const [result] = await queryDatabase(
+//       `UPDATE ${TABLES.LIVE_USERS_ORDERS} 
+//        SET lot_size = ?, type = ?, entry_price = ?, stop_loss = ?, take_profit = ?, tp_pnl = ?, sl_pnl = ?, exit_price = ?, exit_time = ?, pnl = ?, order_status = ?, closed_by = ?
+//        WHERE trade_id = ?`,
+//       [
+//         lot_size || existingOrder.lot_size,
+//         type || existingOrder.type,
+//         entry_price || existingOrder.entry_price,
+//         stop_loss || existingOrder.stop_loss,
+//         take_profit || existingOrder.take_profit,
+//         tp_pnl || existingOrder.tp_pnl,
+//         sl_pnl || existingOrder.sl_pnl,
+//         exit_price || null,
+//         exit_time || null,
+//         pnl || existingOrder.pnl,
+//         order_status || existingOrder.order_status,
+//         closed_by || existingOrder.closed_by,
+//         id
+//       ]
+//     );
+
+//     return res.status(200).json({ status: "success", message: "Order updated successfully" });
+//   } catch (error) {
+//     console.error("Error updating order:", error);
+//     return res.status(500).json({ status: "error", message: "Failed to update order" });
+//   }
+// };
+
 const updateOrder = async (req, res) => {
   try {
     const { id } = req.params;
-    const { lot_size, type, entry_price, stop_loss, take_profit, tp_pnl, sl_pnl, exit_price, exit_time, pnl, order_status, closed_by } = req.body;
+    let { lot_size, type, entry_price, entry_time, stop_loss, take_profit, tp_pnl, sl_pnl, exit_price, exit_time, pnl, order_status, closed_by } = req.body;
 
     const [rows] = await queryDatabase(
       `SELECT * FROM ${TABLES.LIVE_USERS_ORDERS} WHERE trade_id = ?`,
@@ -1905,14 +2021,19 @@ const updateOrder = async (req, res) => {
 
     const existingOrder = rows[0];
 
+    // FIX: Convert both datetimes to MySQL format before query
+    entry_time = toMySQLDateTime(entry_time);
+    exit_time = toMySQLDateTime(exit_time);
+
     const [result] = await queryDatabase(
       `UPDATE ${TABLES.LIVE_USERS_ORDERS} 
-       SET lot_size = ?, type = ?, entry_price = ?, stop_loss = ?, take_profit = ?, tp_pnl = ?, sl_pnl = ?, exit_price = ?, exit_time = ?, pnl = ?, order_status = ?, closed_by = ?
+       SET lot_size = ?, type = ?, entry_price = ?, entry_time = ?, stop_loss = ?, take_profit = ?, tp_pnl = ?, sl_pnl = ?, exit_price = ?, exit_time = ?, pnl = ?, order_status = ?, closed_by = ?
        WHERE trade_id = ?`,
       [
         lot_size || existingOrder.lot_size,
         type || existingOrder.type,
         entry_price || existingOrder.entry_price,
+        entry_time || existingOrder.entry_time,
         stop_loss || existingOrder.stop_loss,
         take_profit || existingOrder.take_profit,
         tp_pnl || existingOrder.tp_pnl,
@@ -1936,7 +2057,7 @@ const updateOrder = async (req, res) => {
 
 const closeAllTrades = async (req, res) => {
   try {
-    const { user_id } = req.body;
+    const { user_id, close_source, close_type } = req.body;
 
     if (!user_id) {
       return res.status(400).json({
@@ -1945,6 +2066,15 @@ const closeAllTrades = async (req, res) => {
         message: "User ID is required.",
       });
     }
+
+    // Normalize close_source — must be either 'website' or 'mobile_app'
+    const ALLOWED_CLOSE_SOURCES = ["website", "mobile_app"];
+    const normalizedCloseSource = close_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validCloseSource = ALLOWED_CLOSE_SOURCES.includes(normalizedCloseSource) ? normalizedCloseSource : "website";
+
+    // Validate close_type (default to 'all' if not provided)
+    const VALID_CLOSE_TYPES = ["all", "profitable", "losing", "buy", "sell"];
+    const validCloseType = VALID_CLOSE_TYPES.includes(close_type) ? close_type : "all";
 
     // Get all active trades for this user
     const [activeTrades] = await queryDatabase(
@@ -1967,59 +2097,51 @@ const closeAllTrades = async (req, res) => {
       })
     }
 
-    const closedTrades = [];
-    const now = toUTC();
+    const tradesToClose = [];
 
-    // Loop through all active trades
+    // ==========================================
+    // LOOP 1: Calculate Live PnL & Filter Trades
+    // ==========================================
     for (const trade of activeTrades) {
       try {
-        // Get current live price
         const priceObj = forgePriceStore.get(trade.symbol);
         if (!priceObj) {
           console.warn(`No price found for symbol: ${trade.symbol}`);
-          continue; // skip trade if no price
+          continue;
         }
 
         const currentPrice = parseFloat(priceObj.p || priceObj.price);
 
-    // Normalize symbol safely
-if (!trade.symbol) {
-  console.warn(`⚠️ Trade ${trade.trade_id} has no symbol`);
-  continue;
-}
+        // Normalize symbol safely
+        if (!trade.symbol) {
+          console.warn(`⚠️ Trade ${trade.trade_id} has no symbol`);
+          continue;
+        }
 
-const normalizedSymbol = trade.symbol.includes('/')
-  ? trade.symbol
-  : `${trade.symbol.slice(0, 3)}/${trade.symbol.slice(3)}`;
+        const normalizedSymbol = trade.symbol.includes('/')
+          ? trade.symbol
+          : `${trade.symbol.slice(0, 3)}/${trade.symbol.slice(3)}`;
 
-const [, quote] = normalizedSymbol.split('/');
-
-// USD conversion
-const conversionRateUsed = getUsdConversionRate(quote);
-
-console.log(
-  `Trade ${trade.trade_id} | ${normalizedSymbol} | ${quote} → USD rate = ${conversionRateUsed}`
-);
-
-
+        const [, quote] = normalizedSymbol.split('/');
+        const conversionRateUsed = getUsdConversionRate(quote);
 
         let exitPrice = currentPrice;
-
-        // Exit price logic (similar to single trade)
         if (trade.type === "BUY") {
-          exitPrice = currentPrice; // could adjust for spread
+          exitPrice = currentPrice; 
         } else {
-          exitPrice = currentPrice; // could adjust for spread
+          exitPrice = currentPrice; 
         }
 
         const decimals = trade.symbol === "XAU/USD" ? 2 : 5;
         exitPrice = parseFloat(exitPrice.toFixed(decimals));
 
         const rawSymbol = trade.symbol.toUpperCase().replace("/", "");
+        
         // PnL Calculation
         const contractSize =
           (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD") ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE
-          : (trade.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+          : (trade.symbol.toUpperCase() === 'XAG/USD') ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (trade.symbol.toUpperCase() ==='DXY' || trade.symbol.toUpperCase() ==='US/OIL' || trade.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
+          
         const units = trade.lot_size * contractSize;
 
         let pnl = 0;
@@ -2028,8 +2150,54 @@ console.log(
         } else {
           pnl = (trade.entry_price - exitPrice) * units;
         }
-
         pnl = pnl / conversionRateUsed;
+
+        // Store calculated values temporarily on trade object
+        trade._calcPnl = pnl;
+        trade._calcExitPrice = exitPrice;
+
+        // Filter based on close_type
+        let shouldClose = false;
+
+        if (validCloseType === "all") {
+          shouldClose = true;
+        } else if (validCloseType === "profitable") {
+          shouldClose = pnl > 0;
+        } else if (validCloseType === "losing") {
+          shouldClose = pnl < 0;
+        } else if (validCloseType === "buy") {
+          shouldClose = trade.type === "BUY";
+        } else if (validCloseType === "sell") {
+          shouldClose = trade.type === "SELL";
+        }
+
+        if (shouldClose) {
+          tradesToClose.push(trade);
+        }
+
+      } catch (innerErr) {
+        console.error(`Error calculating PnL for trade ${trade.trade_id}:`, innerErr);
+      }
+    }
+
+    if (tradesToClose.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        error: "NO_MATCHING_TRADES",
+        message: `No positions found to close for type: ${validCloseType}.`,
+      });
+    }
+
+    // ==========================================
+    // LOOP 2: Actually Close & Update DB
+    // ==========================================
+    const closedTrades = [];
+    const now = toUTC();
+
+    for (const trade of tradesToClose) {
+      try {
+        const exitPrice = trade._calcExitPrice;
+        const pnl = trade._calcPnl;
 
         // Release margin and update wallet
         await onTradeClose(user_id, trade.used_margin, pnl);
@@ -2037,16 +2205,19 @@ console.log(
         // Update trade in DB
         await queryDatabase(
           `UPDATE ${TABLES.LIVE_USERS_ORDERS}
-           SET exit_price = ?, exit_time = ?, pnl = ?, order_status = 'cancelled', closed_by = 'user'
+           SET exit_price = ?, exit_time = ?, pnl = ?, order_status = 'cancelled', closed_by = 'user', close_source = ?
            WHERE trade_id = ?`,
-          [exitPrice, now, pnl, trade.trade_id]
+          [exitPrice, now, pnl, validCloseSource, trade.trade_id]
         );
 
         closedTrades.push({
           trade_id: trade.trade_id,
           symbol: trade.symbol,
+          type: trade.type,
           exit_price: exitPrice,
           pnl: pnl,
+          trade_source: trade.trade_source || "website",
+          close_source: validCloseSource
         });
       } catch (innerErr) {
         console.error(`Error closing trade ${trade.trade_id}:`, innerErr);
@@ -2063,7 +2234,8 @@ console.log(
     // Return response
     return res.status(200).json({
       status: "success",
-      message: `${closedTrades.length} active Position closed successfully.`,
+      message: `${closedTrades.length} Position(s) closed successfully.`,
+      close_type_used: validCloseType,
       data: closedTrades,
     });
   } catch (err) {
@@ -2071,7 +2243,7 @@ console.log(
     return res.status(500).json({
       status: "error",
       error: "CLOSE_ALL_FAILED",
-      message: "Failed to close all active Position.",
+      message: "Failed to close active Position.",
     });
   }
 };
@@ -2122,7 +2294,7 @@ async function closeTradesByCondition(user_id, condition) {
 
       const contractSize =
         (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD") ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE : 
-        trade.symbol.toUpperCase() === "XAG/USD" ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : CONTRACT_SIZE;
+        trade.symbol.toUpperCase() === "XAG/USD" ? CONTRACT_SIZE_SILVER : (trade.symbol.toUpperCase() === 'XCU/USD') ? CONTRACT_SIZE_COPPER : (trade.symbol.toUpperCase() ==='DXY' || trade.symbol.toUpperCase() ==='US/OIL' || trade.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
       const units = trade.lot_size * contractSize;
 
       // let pnl = trade.type === "BUY"
@@ -2216,7 +2388,7 @@ async function closeTradesByType(user_id, type) {
 
       // Contract size
       const contractSize =
-        (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD")
+        (trade.symbol.toUpperCase() === "XAU/USD" || trade.symbol.toUpperCase() === "XPD/USD" || trade.symbol.toUpperCase === 'XPT/USD')
           ? CONTRACT_SIZE_XAUUSD
           : B_PAIR.includes(rawSymbol)
           ? CONTRACT_SIZE_BINANCE
@@ -2224,6 +2396,8 @@ async function closeTradesByType(user_id, type) {
           ? CONTRACT_SIZE_SILVER
           : trade.symbol.toUpperCase() === "XCU/USD"
           ? CONTRACT_SIZE_COPPER
+          : trade.symbol.toUpperCase() === "DXY" || trade.symbol.toUpperCase() ==='US/OIL'|| trade.symbol.toUpperCase() ==='UK/OIL'
+          ? CONTRACT_SIZE_DXY
           : CONTRACT_SIZE;
 
       const units = trade.lot_size * contractSize;
@@ -2500,7 +2674,12 @@ const closeAllSellTrades = async (req, res) => {
 const closePendingOrder = async (req, res) => {
   try {
     const { id } = req.params;   // trade_id
-    const { user_id } = req.body;
+    const { user_id, close_source } = req.body;
+
+    // Normalize close_source
+    const ALLOWED_CLOSE_SOURCES = ["website", "mobile_app"];
+    const normalizedCloseSource = close_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validCloseSource = ALLOWED_CLOSE_SOURCES.includes(normalizedCloseSource) ? normalizedCloseSource : "website";
 
     // Get trade
     const [rows] = await queryDatabase(
@@ -2537,15 +2716,22 @@ const closePendingOrder = async (req, res) => {
 
     await queryDatabase(
       `UPDATE ${TABLES.LIVE_USERS_ORDERS}
-       SET order_status = ?, exit_time = ?
+       SET order_status = ?, exit_time = ?, close_source = ?
        WHERE trade_id = ? AND user_id = ?`,
-      ["pending_close", exitTime, id, user_id]
+      ["pending_close", exitTime, validCloseSource, id, user_id]
     );
 
     // Return success
     return res.json({
       status: "success",
       message: "Pending Position closed successfully",
+      data: {
+        trade_id: id,
+        order_status: "pending_close",
+        exit_time: exitTime,
+        trade_source: trade.trade_source || "website",
+        close_source: validCloseSource
+      }
     });
 
   } catch (error) {
@@ -2555,6 +2741,60 @@ const closePendingOrder = async (req, res) => {
       message: "Server error closing trade",
     });
   }
+};
+
+const hideOrder = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
+
+        await queryDatabase(
+            `UPDATE ${TABLES.LIVE_USERS_ORDERS}
+             SET is_hidden = 1,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE trade_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Trade hidden successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
+};
+
+const restoreOrder = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
+
+        await queryDatabase(
+            `UPDATE ${TABLES.LIVE_USERS_ORDERS}
+             SET is_hidden = 0,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE trade_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Trade restored successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
 };
 
 module.exports = {
@@ -2573,7 +2813,9 @@ module.exports = {
   closeAllLossTrades,
   closeAllBuyTrades,
   closeAllSellTrades,
-  closePendingOrder
+  closePendingOrder,
+  hideOrder,
+  restoreOrder
 }
 
 // Expose for scheduler or test

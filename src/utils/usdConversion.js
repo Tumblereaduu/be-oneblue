@@ -21,4 +21,5 @@ function getUsdConversionRate(quoteCurrency) {
   return 1;
 }
 
+
 module.exports = { getUsdConversionRate };

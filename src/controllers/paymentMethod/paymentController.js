@@ -100,13 +100,64 @@ const paymentMode = async (req, res) => {
       qrCodeUrl = await uploadToCloudinary(file.buffer, "payment_modes", file.originalname);
       console.log("QR uploaded:", qrCodeUrl);
     }
+    // UPI (Allow Multiple Records)
+    if (payment_mode?.toLowerCase() === "upi") {
 
-    //  Step 1: USDT / UPI — handle single record per type
-    if (payment_mode && ["usdt", "upi", "usdttrc20", "usdterc20", "bitcoin"].includes(payment_mode.toLowerCase())) {
+          // If Deposit is Active -> Deactivate all other UPI deposit statuses
+          if (deposit_status === "active") {
+              await queryDatabase(
+                  `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+                  SET deposit_status = 'inactive'
+                  WHERE LOWER(payment_mode) = 'upi'`
+              );
+          }
+
+          // If Withdrawal is Active -> Deactivate all other UPI withdrawal statuses
+          if (withdrawal_status === "active") {
+              await queryDatabase(
+                  `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+                  SET withdrawal_status = 'inactive'
+                  WHERE LOWER(payment_mode) = 'upi'`
+              );
+          }
+
+        await queryDatabase(
+            `INSERT INTO ${TABLES.PAYMENT_METHOD_ADMIN}
+            (
+                payment_mode,
+                qr_code,
+                address,
+                deposit_status,
+                withdrawal_status,
+                is_used,
+                created_at,
+                updated_at
+            )
+            VALUES(?,?,?,?,?,?,NOW(),NOW())`,
+            [
+                "upi",
+                qrCodeUrl,
+                address,
+                deposit_status || "inactive",
+                withdrawal_status || "inactive",
+                "inactive"
+            ]
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "UPI Added Successfully"
+        });
+    }
+
+
+    // USDT / BTC / TRC20 / ERC20 (Single Record)
+    if (payment_mode && ["usdt", "usdttrc20", "usdterc20", "bitcoin"].includes(payment_mode.toLowerCase())) {
       let existing = await queryDatabase(
         `SELECT id FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE LOWER(payment_mode) = LOWER(?) LIMIT 1`,
         [payment_mode]
       );
+
       existing = normalizeDB(existing);
 
       if (existing.length > 0) {
@@ -216,14 +267,27 @@ const paymentMode = async (req, res) => {
 
 const getAllpaymentMode = async (req, res) => {
   try {
-    const sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} ORDER BY id DESC`;
-    const data = await queryDatabase(sql);
+    const { payment_mode } = req.query;
+
+    let sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN}`;
+    let params = [];
+
+    if (payment_mode) {
+      sql += ` WHERE LOWER(payment_mode) = LOWER(?)`;
+      params.push(payment_mode);
+    }
+
+    sql += ` ORDER BY id DESC`;
+
+    const data = await queryDatabase(sql, params);
+
     res.status(200).json({
       success: true,
       data,
     });
   } catch (error) {
-    console.error("Error fetching payment modes", error);
+    console.error("Error fetching payment modes:", error);
+
     res.status(500).json({
       success: false,
       message: "Server error",
@@ -268,6 +332,7 @@ const getPaymentByParams = async (req, res) => {
     const rawMode = req.query.payment_mode || req.params.payment_mode;
     const payment_mode = rawMode ? rawMode.trim().toLowerCase().replace(" ", "_") : null;
     const account_number = req.query.account_number || req.params.account_number;
+    const type = req.query.type || req.params.type; // "deposit" or "withdrawal"
 
     if (!payment_mode) {
       return res.status(400).json({
@@ -284,14 +349,23 @@ const getPaymentByParams = async (req, res) => {
         sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND bank_account_number = ? AND is_used = 'active' ORDER BY updated_at DESC, id DESC LIMIT 1`;
         params = [payment_mode, account_number];
       } else {
-        sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND is_used = 'active'ORDER BY updated_at DESC, id DESC LIMIT 1 `;
+        sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND is_used = 'active' ORDER BY updated_at DESC, id DESC LIMIT 1`;
         params = [payment_mode];
       }
     }
-    //  Fetch USDT/UPI
+    //  Fetch USDT/UPI/BTC - Filter by active status based on transaction type
     else {
-      sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? ORDER BY id DESC LIMIT 1`;
-      params = [payment_mode];
+      if (type === "withdrawal") {
+        sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND withdrawal_status = 'active' LIMIT 1`;
+        params = [payment_mode];
+      } else if (type === "deposit") {
+        sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND deposit_status = 'active' LIMIT 1`;
+        params = [payment_mode];
+      } else {
+        // Fallback: Return first active record (deposit preferred over withdrawal)
+        sql = `SELECT * FROM ${TABLES.PAYMENT_METHOD_ADMIN} WHERE payment_mode = ? AND (deposit_status = 'active' OR withdrawal_status = 'active') LIMIT 1`;
+        params = [payment_mode];
+      }
     }
 
     const data = await queryDatabase(sql, params);
@@ -337,22 +411,342 @@ const getActivePaymentModes = async (req, res) => {
 const toggleIsUsed = async (req, res) => {
   try {
     const { id } = req.params;
-    const { is_used } = req.body; // "active" or "inactive"
 
-    if (!id || !["active", "inactive"].includes(is_used)) {
-      return res.status(400).json({ success: false, message: "Invalid parameters" });
+    // Find selected record
+    let payment = await queryDatabase(
+      `SELECT id, payment_mode
+       FROM ${TABLES.PAYMENT_METHOD_ADMIN}
+       WHERE id = ?`,
+      [id]
+    );
+
+    if (Array.isArray(payment) && Array.isArray(payment[0])) {
+      payment = payment[0];
     }
 
-    const sql = `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN} SET is_used = ?, updated_at = NOW() WHERE id = ?`;
-    await queryDatabase(sql, [is_used, id]);
+    if (!payment.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment not found",
+      });
+    }
 
-    return res.status(200).json({ success: true, message: "Status updated successfully" });
-  } catch (error) {
-    console.error("Error toggling is_used:", error);
-    return res.status(500).json({ success: false, message: "Server error" });
+    const paymentMode = payment[0].payment_mode.toLowerCase();
+
+    // Deactivate all records of same payment mode
+    await queryDatabase(
+      `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+       SET is_used='inactive'
+       WHERE LOWER(payment_mode)=LOWER(?)`,
+      [paymentMode]
+    );
+
+    // Activate selected record
+    await queryDatabase(
+      `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+       SET is_used='active',
+           updated_at=NOW()
+       WHERE id=?`,
+      [id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `${paymentMode.toUpperCase()} activated successfully`,
+    });
+
+  } catch (err) {
+    console.error(err);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error",
+    });
   }
 };
 
+const deletePaymentMode = async(req,res)=>{
 
+    try{
 
-module.exports = { uploadToCloudinary, paymentUpload, paymentMode, getAllpaymentMode, getPaymentModeById, getPaymentByParams, getActivePaymentModes,toggleIsUsed };
+        const {id}=req.params;
+
+        await queryDatabase(
+        `DELETE FROM ${TABLES.PAYMENT_METHOD_ADMIN}
+         WHERE id=?`,
+        [id]);
+
+        res.json({
+            success:true,
+            message:"Deleted Successfully"
+        });
+
+    }catch(error){
+
+        res.status(500).json({
+            success:false,
+            message:error.message
+        });
+
+    }
+
+}
+
+const updatePaymentMode = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const {
+      payment_mode,
+      address,
+      deposit_status,
+      withdrawal_status,
+      bank_account_number,
+      bank_ifsc_code,
+      bank_account_name,
+      bank_name,
+      bank_postal_code,
+      bank_city,
+      country,
+    } = req.body;
+
+    let qrCodeUrl = null;
+
+    if (req.files?.qr_code?.[0]) {
+      const file = req.files.qr_code[0];
+
+      qrCodeUrl = await uploadToCloudinary(
+        file.buffer,
+        "payment_modes",
+        file.originalname
+      );
+    }
+
+    // -------------------------
+    // UPI / USDT / BTC / ERC20 / TRC20
+    // -------------------------
+    if (
+      ["upi", "usdt", "bitcoin", "usdterc20", "usdttrc20"].includes(
+        payment_mode.toLowerCase()
+      )
+    ) {
+
+        // Only for UPI
+  if (payment_mode.toLowerCase() === "upi") {
+
+    // Only one UPI Deposit can be Active
+    if (deposit_status === "active") {
+      await queryDatabase(
+        `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+         SET deposit_status = 'inactive'
+         WHERE LOWER(payment_mode) = 'upi'
+         AND id != ?`,
+        [id]
+      );
+    }
+
+    // Only one UPI Withdrawal can be Active
+    if (withdrawal_status === "active") {
+      await queryDatabase(
+        `UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+         SET withdrawal_status = 'inactive'
+         WHERE LOWER(payment_mode) = 'upi'
+         AND id != ?`,
+        [id]
+      );
+    }
+  }
+
+      let sql = `
+        UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+        SET
+          address = ?,
+          deposit_status = ?,
+          withdrawal_status = ?,
+      `;
+
+      const params = [
+        address,
+        deposit_status,
+        withdrawal_status,
+      ];
+
+      if (qrCodeUrl) {
+        sql += ` qr_code = ?, `;
+        params.push(qrCodeUrl);
+      }
+
+      sql += `
+          updated_at = NOW()
+        WHERE id = ?
+      `;
+
+      params.push(id);
+
+      await queryDatabase(sql, params);
+
+      return res.status(200).json({
+        success: true,
+        message: `${payment_mode.toUpperCase()} updated successfully`,
+      });
+    }
+
+    // -------------------------
+    // BANK TRANSFER
+    // -------------------------
+    if (payment_mode === "bank_transfer") {
+      let sql = `
+        UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
+        SET
+          bank_account_number = ?,
+          bank_ifsc_code = ?,
+          bank_account_name = ?,
+          bank_name = ?,
+          bank_postal_code = ?,
+          bank_city = ?,
+          country = ?,
+          deposit_status = ?,
+          withdrawal_status = ?,
+      `;
+
+      const params = [
+        bank_account_number,
+        bank_ifsc_code,
+        bank_account_name,
+        bank_name,
+        bank_postal_code,
+        bank_city,
+        country,
+        deposit_status,
+        withdrawal_status,
+      ];
+
+      if (qrCodeUrl) {
+        sql += ` qr_code = ?, `;
+        params.push(qrCodeUrl);
+      }
+
+      sql += `
+          updated_at = NOW()
+        WHERE id = ?
+      `;
+
+      params.push(id);
+
+      await queryDatabase(sql, params);
+
+      return res.status(200).json({
+        success: true,
+        message: "Bank updated successfully",
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      message: "Invalid payment mode",
+    });
+
+  } catch (error) {
+    console.error(error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server Error",
+      error: error.message,
+    });
+  }
+};
+
+const getAdminPaymentByParams = async (req, res) => {
+  try {
+    const rawMode = req.query.payment_mode || req.params.payment_mode;
+    const payment_mode = rawMode
+      ? rawMode.trim().toLowerCase().replace(" ", "_")
+      : null;
+
+    const account_number =
+      req.query.account_number || req.params.account_number;
+
+    if (!payment_mode) {
+      return res.status(400).json({
+        success: false,
+        message: "Payment mode is required",
+      });
+    }
+
+    let sql;
+    let params;
+
+    // UPI & Bank Transfer -> Return all records
+    if (payment_mode === "upi" || payment_mode === "bank_transfer") {
+      sql = `
+        SELECT *
+        FROM ${TABLES.PAYMENT_METHOD_ADMIN}
+        WHERE payment_mode = ?
+        ORDER BY updated_at DESC, id DESC
+      `;
+
+      params = [payment_mode];
+
+      // Optional: filter by account number for bank
+      if (payment_mode === "bank_transfer" && account_number) {
+        sql = `
+          SELECT *
+          FROM ${TABLES.PAYMENT_METHOD_ADMIN}
+          WHERE payment_mode = ?
+          AND bank_account_number = ?
+          ORDER BY updated_at DESC, id DESC
+        `;
+
+        params = [payment_mode, account_number];
+      }
+
+      let data = await queryDatabase(sql, params);
+
+      // Normalize mysql2 response
+      if (Array.isArray(data) && Array.isArray(data[0])) {
+          data = data[0];
+      }
+
+      return res.status(200).json({
+          success: true,
+          data,
+      });
+    }
+
+    // USDT / BTC / ERC20 / TRC20 - Return active record
+    sql = `
+      SELECT *
+      FROM ${TABLES.PAYMENT_METHOD_ADMIN}
+      WHERE payment_mode = ?
+      AND (deposit_status = 'active' OR withdrawal_status = 'active')
+      LIMIT 1
+    `;
+
+    params = [payment_mode];
+
+    const data = await queryDatabase(sql, params);
+
+    if (!data || data.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment method not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: data[0],
+    });
+
+  } catch (error) {
+    console.error("Error in getAdminPaymentByParams:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Server error",
+    });
+  }
+};
+
+module.exports = { uploadToCloudinary, paymentUpload, paymentMode, getAllpaymentMode, getPaymentModeById, getPaymentByParams, getActivePaymentModes,toggleIsUsed, deletePaymentMode, updatePaymentMode, getAdminPaymentByParams };

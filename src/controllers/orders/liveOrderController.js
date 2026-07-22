@@ -21,7 +21,7 @@ const getPendingOrdersAdmin = async (req, res) => {
 
 const buytrade = async (req, res) => {
   try {
-    const sql = `SELECT o.*,u.email, u.is_lp_added  FROM ${TABLES.LIVE_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id  WHERE o.type = 'BUY' AND o.order_status NOT IN ('active','pending') ORDER BY o.created_at DESC `;
+    const sql = `SELECT o.*,u.email, u.is_lp_added  FROM ${TABLES.LIVE_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id  WHERE o.type = 'BUY' AND o.order_status NOT IN ('active','pending') ORDER BY o.exit_time DESC `;
     const trades = await queryDatabase(sql);
     return res.status(200).json({ success: true, trades: trades[0] });
   } catch (error) {
@@ -34,7 +34,7 @@ const buytrade = async (req, res) => {
 
 const demoBuyTrade = async (req, res) => {
   try {
-    const sql = `SELECT o.*,u.email, u.is_lp_added  FROM ${TABLES.DEMO_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id  WHERE o.type = 'BUY' AND o.order_status NOT IN ('active','pending') ORDER BY o.created_at DESC `;
+    const sql = `SELECT o.*,u.email, u.is_lp_added  FROM ${TABLES.DEMO_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id  WHERE o.type = 'BUY' AND o.order_status NOT IN ('active','pending') ORDER BY o.exit_time DESC `;
     const trades = await queryDatabase(sql);
     return res.status(200).json({ success: true, trades: trades[0] });
   } catch (error) {
@@ -47,7 +47,7 @@ const demoBuyTrade = async (req, res) => {
 
 const selltrade = async (req, res) => {
   try {
-    const sql = `SELECT o.*,u.email, u.is_lp_added FROM ${TABLES.LIVE_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id WHERE o.type = 'SELL' AND o.order_status NOT IN ('active','pending') ORDER BY o.created_at DESC`;
+    const sql = `SELECT o.*,u.email, u.is_lp_added FROM ${TABLES.LIVE_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id WHERE o.type = 'SELL' AND o.order_status NOT IN ('active','pending') ORDER BY o.exit_time DESC`;
     const trades = await queryDatabase(sql);
     return res.status(200).json({ success: true, trades: trades[0] });
   } catch (error) {
@@ -60,7 +60,7 @@ const selltrade = async (req, res) => {
 
 const demoSellTrade = async (req, res) => {
   try {
-    const sql = `SELECT o.*,u.email, u.is_lp_added FROM ${TABLES.DEMO_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id WHERE o.type = 'SELL' AND o.order_status NOT IN ('active','pending') ORDER BY o.created_at DESC`;
+    const sql = `SELECT o.*,u.email, u.is_lp_added FROM ${TABLES.DEMO_USERS_ORDERS} o LEFT JOIN ${TABLES.REGISTER} u ON u.id = o.user_id WHERE o.type = 'SELL' AND o.order_status NOT IN ('active','pending') ORDER BY o.exit_time DESC`;
     const trades = await queryDatabase(sql);
     return res.status(200).json({ success: true, trades: trades[0] });
   } catch (error) {
@@ -143,10 +143,37 @@ const getUserActiveOrders = async (req, res) => {
     }
 };
 
+const getUserPendingOrders = async (req, res) => {
+    const { userId } = req.params;
+
+    try {
+        const query = `
+            SELECT * 
+            FROM live_users_orders 
+            WHERE user_id = ? AND order_status = 'pending'
+            ORDER BY created_at DESC
+        `;
+
+        const [rows] = await queryDatabase(query, [userId]);
+
+        return res.json({
+            status: "success",
+            data: rows
+        });
+
+    } catch (error) {
+        console.error("Error fetching active orders:", error);
+        return res.status(500).json({
+            status: "error",
+            message: "Failed to fetch active orders",
+        });
+    }
+};
+
 
 const getCancelledOrders = async (req, res) => {
   try {
-    const sql = `SELECT * FROM ${TABLES.LIVE_USERS_ORDERS} WHERE order_status IN ('cancelled','completed') ORDER BY created_at DESC`;
+    const sql = `SELECT * FROM ${TABLES.LIVE_USERS_ORDERS} WHERE order_status IN ('cancelled','completed') ORDER BY exit_time DESC`;
     const trades = await queryDatabase(sql);
     return res.status(200).json({ success: true, trades: trades[0] });
   } catch (error) {
@@ -160,7 +187,7 @@ const getDemoCancelledOrders = async (req, res) => {
   try {
     const sql = `SELECT * FROM ${TABLES.DEMO_USERS_ORDERS}             WHERE user_id = ? 
               AND (order_status = 'cancelled' OR order_status = 'completed')
-            ORDER BY created_at DESC`;
+            ORDER BY exit_time DESC`;
     const trades = await queryDatabase(sql, [userId]);
         return res.json({
             status: "success",
@@ -185,7 +212,7 @@ const getUserCancelledOrders = async (req, res) => {
             FROM live_users_orders 
             WHERE user_id = ? 
               AND (order_status = 'cancelled' OR order_status = 'completed')
-            ORDER BY created_at DESC
+            ORDER BY exit_time DESC
         `;
 
         const [rows] = await queryDatabase(query, [userId]);
@@ -206,4 +233,4 @@ const getUserCancelledOrders = async (req, res) => {
 
 
 
-module.exports = {getPendingOrdersAdmin,buytrade,demoBuyTrade,selltrade,demoSellTrade,getActiveOrders,getUserActiveOrders,getCancelledOrders,getDemoCancelledOrders,getUserCancelledOrders,getLpUsersActiveOrders}
+module.exports = {getPendingOrdersAdmin,buytrade,demoBuyTrade,selltrade,demoSellTrade,getActiveOrders,getUserPendingOrders,getUserActiveOrders,getCancelledOrders,getDemoCancelledOrders,getUserCancelledOrders,getLpUsersActiveOrders}

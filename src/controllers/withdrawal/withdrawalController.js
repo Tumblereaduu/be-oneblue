@@ -4,14 +4,12 @@ const { ERROR_MESSAGES, SUCCESS_MESSAGES } = require("../../utils/errors");
 const multer = require("multer");
 const path = require('path');
 const cloudinary = require('../../config/cloudinary');
-// const {getWithdrawalEmail} = require ("../../utils/email.js");
-
 
 // Multer configuration 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5 MB Limit
+    fileSize: 5 * 1024 * 1024,
   },
   fileFilter: (req, file, cb) => {
     const filetypes = /jpeg|jpg|png|pdf/;
@@ -24,20 +22,14 @@ const upload = multer({
   }
 });
 
-
-
-// Cloudinary upload with sanitized folder name
 const uploadToCloudinary = (fileBuffer, folder, filename) => {
   return new Promise((resolve, reject) => {
     let attempts = 0;
     const maxAttempts = 3;
-    const initialTimeout = 120000; // 120 seconds
+    const initialTimeout = 120000;
 
     const attemptUpload = () => {
       attempts++;
-      console.log(`Attempt ${attempts} for ${filename}`);
-
-      // Sanitize folder name: trim whitespace and replace invalid characters
       const sanitizedFolder = folder.trim().replace(/[^a-zA-Z0-9-_]/g, '_');
 
       const uploadOptions = {
@@ -52,21 +44,18 @@ const uploadToCloudinary = (fileBuffer, folder, filename) => {
         uploadOptions,
         (error, result) => {
           if (error) {
-            console.error(`Upload attempt ${attempts} failed:`, error.message);
             if (attempts < maxAttempts && (error.message.includes('timeout') || error.http_code === 499)) {
-              setTimeout(attemptUpload, 3000 * attempts); // Progressive delay
+              setTimeout(attemptUpload, 3000 * attempts);
             } else {
               reject(new Error(`Cloudinary upload failed after ${attempts} attempts: ${error.message}`));
             }
           } else {
-            console.log(`Upload successful on attempt ${attempts}`);
             resolve(result.secure_url);
           }
         }
       );
 
       uploadStream.on('error', (streamError) => {
-        console.error(`Stream error on attempt ${attempts}:`, streamError.message);
         if (attempts < maxAttempts) {
           setTimeout(attemptUpload, 3000 * attempts);
         } else {
@@ -93,19 +82,11 @@ const withdrawalPaymentUpload = upload.single('qr_payment_screenshot');
 const createWithdrawal = async (req, res) => {
   try {
     const {
-      user_id,
-      username,
-      email,
-      payment_method,
-      requested_amount_usd,
-      transfer_amount_usd,
+      user_id, username, email, payment_method,
+      requested_amount_usd, transfer_amount_usd,
       payment_address_upi_id,
-      bank_account_holder_name,
-      bank_account_number,
-      bank_ifsc_code,
-      bank_name,
-      bank_branch_name,
-      country
+      bank_account_holder_name, bank_account_number, bank_ifsc_code,
+      bank_name, bank_branch_name, country, withdrawal_source
     } = req.body;
 
     if (!user_id || !username || !email || !payment_method || !requested_amount_usd || !transfer_amount_usd) {
@@ -116,61 +97,50 @@ const createWithdrawal = async (req, res) => {
       });
     }
 
-    // Check if user has active trades
+    // Validate withdrawal source - must be either 'website' or 'mobile_app'
+    const ALLOWED_SOURCES = ["website", "mobile_app"];
+    const normalizedSource = withdrawal_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validSource = ALLOWED_SOURCES.includes(normalizedSource) ? normalizedSource : "website";
+
+    // Check active trades
     const [activeTrades] = await queryDatabase(
       `SELECT trade_id FROM ${TABLES.LIVE_USERS_ORDERS} WHERE user_id = ? AND order_status = 'active'`,
       [user_id]
     );
-
     if (activeTrades.length > 0) {
       return res.status(400).json({
         status: "error",
         message: "You have active positions. Complete them and re-initiate your withdrawal.",
-        error: "You have active positions. Complete them and re-initiate your withdrawal."
       });
     }
 
-    // Fetch user balance
+    // Fetch wallet
     const [user] = await queryDatabase(
       `SELECT wallet FROM ${TABLES.LIVE_USERS_WALLET} WHERE user_id = ?`,
       [user_id]
     );
-
     if (user.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
+      return res.status(404).json({ success: false, message: "User not found" });
     }
 
     const currentBalance = parseFloat(user[0].wallet);
-
-    // Check sufficient balance
     if (currentBalance < requested_amount_usd) {
-      return res.status(400).json({
-        success: false,
-        message: "Insufficient balance",
-      });
+      return res.status(400).json({ success: false, message: "Insufficient balance" });
     }
 
-    // Deduct amount
+    // Deduct
     const newBalance = currentBalance - requested_amount_usd;
-
-    // Update balance
     await queryDatabase(
       `UPDATE ${TABLES.LIVE_USERS_WALLET} SET wallet = ? WHERE user_id = ?`,
       [newBalance, user_id]
     );
 
-    // Upload QR screenshot to Cloudinary
+    // Upload screenshot
     let qr_payment_screenshot = null;
     if (req.file) {
       try {
-        const fileBuffer = req.file.buffer;
-        const originalName = req.file.originalname;
-        qr_payment_screenshot = await uploadToCloudinary(fileBuffer, user_id, `${originalName}`);
+        qr_payment_screenshot = await uploadToCloudinary(req.file.buffer, user_id, req.file.originalname);
       } catch (error) {
-        console.error('Error uploading withdrawal qr_screenshot', error);
         return res.status(500).json({
           status: 'error',
           message: 'Failed to upload the QR screenshot',
@@ -179,7 +149,7 @@ const createWithdrawal = async (req, res) => {
       }
     }
 
-    // Specific checks per payment method
+    // Payment method validation
     if (payment_method === "bank_transfer") {
       if (!bank_account_holder_name || !bank_account_number || !bank_ifsc_code || !bank_name || !bank_branch_name || !country) {
         return res.status(400).json({ status: 'error', message: 'Missing bank details for bank transfer' });
@@ -190,53 +160,43 @@ const createWithdrawal = async (req, res) => {
       }
     }
 
-    // Fetch withdrawal fee from admin settings
-    const settingsQuery = `SELECT withdrawal_fee FROM ${TABLES.ADMIN_PANEL_RATE_SETTINGS} LIMIT 1`;
-    const [settings] = await queryDatabase(settingsQuery);
+    // Fee calculation
+    const [settings] = await queryDatabase(
+      `SELECT withdrawal_fee FROM ${TABLES.ADMIN_PANEL_RATE_SETTINGS} LIMIT 1`
+    );
     if (!settings || settings.length === 0) {
-      return res.status(500).json({
-        status: "error",
-        message: "Withdrawal fee is not found in Admin panel"
-      });
+      return res.status(500).json({ status: "error", message: "Withdrawal fee is not found in Admin panel" });
     }
     const fee_percentage = parseFloat(settings[0].withdrawal_fee);
     const fee = parseFloat((requested_amount_usd * (fee_percentage / 100)).toFixed(2));
 
-    // ✅ FIXED: 16 columns with ?  +  2 hardcoded  =  16 ? placeholders
+    // Insert — UTC_TIMESTAMP() stores UTC, and with timezone:'Z' in db.js, reads back as UTC
     const sql = `
       INSERT INTO ${TABLES.USER_WITHDRAWAL_TRANSACTION} (
         user_id, username, email, payment_method, requested_amount_usd, transfer_amount_usd,
         fee, fee_percentage, payment_address_upi_id,
         bank_account_holder_name, bank_account_number, bank_ifsc_code, bank_name, bank_branch_name, country,
-        qr_payment_screenshot, withdrawal_status, withdrawal_request_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NOW())
+        qr_payment_screenshot, withdrawal_status, withdrawal_request_at, withdrawal_source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', UTC_TIMESTAMP(), ?)
     `;
 
-    // ✅ FIXED: Exactly 16 values matching 16 ? placeholders (removed duplicate bank_account_holder_name)
     const result = await queryDatabase(sql, [
-      user_id,                                // 1
-      username,                               // 2
-      email,                                  // 3
-      payment_method,                         // 4
-      requested_amount_usd,                   // 5
-      transfer_amount_usd || null,            // 6
-      fee,                                    // 7
-      fee_percentage,                         // 8
-      payment_address_upi_id || null,         // 9
-      bank_account_holder_name || null,       // 10
-      bank_account_number || null,            // 11  ← FIXED: was duplicate bank_account_holder_name
-      bank_ifsc_code || null,                 // 12
-      bank_name || null,                      // 13
-      bank_branch_name || null,               // 14
-      country || null,                        // 15
-      qr_payment_screenshot                   // 16  ← Now matches correctly
+      user_id, username, email, payment_method,
+      requested_amount_usd, transfer_amount_usd || null,
+      fee, fee_percentage, payment_address_upi_id || null,
+      bank_account_holder_name || null, bank_account_number || null,
+      bank_ifsc_code || null, bank_name || null, bank_branch_name || null,
+      country || null, qr_payment_screenshot, validSource
     ]);
+
+    console.log("Withdrawal Inserted:", result.insertId, "Source:", validSource);
 
     res.json({
       status: "success",
       message: SUCCESS_MESSAGES.WITHDRAWAL_CREATED,
       withdrawal_id: result.insertId,
-      qr_payment_screenshot
+      qr_payment_screenshot,
+      withdrawal_source: validSource
     });
 
   } catch (error) {
@@ -254,17 +214,18 @@ const createWithdrawal = async (req, res) => {
 const getWithdrawals = async (req, res) => {
   try {
     const sql = `
-      SELECT w.withdrawal_id, w.user_id, w.username, w.email, w.payment_method, w.requested_amount_usd, w.transfer_amount_usd,
-      w.fee, w.fee_percentage, w.payment_address_upi_id, w.withdrawal_status, w.withdrawal_verified_at, w.withdrawal_request_at, v.is_lp_added,
-      w.verified_by_admin_id, w.verified_by_admin_name
+      SELECT w.withdrawal_id, w.user_id, w.username, w.email, w.payment_method,
+             w.requested_amount_usd, w.transfer_amount_usd,
+             w.fee, w.fee_percentage, w.payment_address_upi_id, w.withdrawal_status,
+             DATE_FORMAT(w.withdrawal_verified_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_verified_at,
+             DATE_FORMAT(w.withdrawal_request_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_request_at,
+             v.is_lp_added, w.verified_by_admin_id, w.verified_by_admin_name, w.withdrawal_source
       FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION} w
       JOIN ${TABLES.REGISTER} v ON w.user_id = v.id
       ORDER BY w.withdrawal_request_at DESC
     `;
-
     const [rows] = await queryDatabase(sql);
     res.json(rows);
-
   } catch (error) {
     console.error("Failed to fetch withdrawals:", error);
     res.status(500).json({
@@ -280,15 +241,39 @@ const getWithdrawals = async (req, res) => {
 const getWithdrawalByUserId = async (req, res) => {
   try {
     const { userId } = req.params;
-
-    const sql = `SELECT user_id, withdrawal_id, payment_method, withdrawal_status, requested_amount_usd, transfer_amount_usd, payment_address_upi_id, withdrawal_request_at, withdrawal_reject_reason FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION} WHERE user_id = ? ORDER BY withdrawal_request_at DESC`;
-
+    const sql = `
+      SELECT user_id, withdrawal_id, payment_method, withdrawal_status,
+             requested_amount_usd, transfer_amount_usd, payment_address_upi_id,
+             DATE_FORMAT(withdrawal_request_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_request_at,
+             withdrawal_reject_reason, withdrawal_source
+      FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION}
+      WHERE user_id = ?
+      AND is_hidden = 0
+      ORDER BY withdrawal_request_at DESC
+    `;
     const [rows] = await queryDatabase(sql, [userId]);
+    res.json({ withdraw: rows });
+  } catch (error) {
+    console.error("Failed to fetch user Withdrawals", error);
+    res.status(500).json({ status: "error", message: "Failed to fetch withdrawals for user", error: error.message });
+  }
+};
 
-    res.json({
-      withdraw: rows,
-    });
-
+// ===== Get Admin Withdrawals by User ID =====
+const getAdminWithdrawalByUserId = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const sql = `
+      SELECT user_id, withdrawal_id, payment_method, withdrawal_status, is_hidden,
+             requested_amount_usd, transfer_amount_usd, payment_address_upi_id,
+             DATE_FORMAT(withdrawal_request_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_request_at,
+             withdrawal_reject_reason, withdrawal_source
+      FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION}
+      WHERE user_id = ?
+      ORDER BY withdrawal_request_at DESC
+    `;
+    const [rows] = await queryDatabase(sql, [userId]);
+    res.json({ withdraw: rows });
   } catch (error) {
     console.error("Failed to fetch user Withdrawals", error);
     res.status(500).json({ status: "error", message: "Failed to fetch withdrawals for user", error: error.message });
@@ -301,32 +286,26 @@ const getWithdrawalById = async (req, res) => {
   try {
     const { id } = req.params;
     const sql = `
-      SELECT withdrawal_id, user_id, username, email, payment_method, requested_amount_usd, transfer_amount_usd,
-             fee, fee_percentage, payment_address_upi_id, qr_payment_screenshot, withdrawal_status,
-             withdrawal_reject_reason, withdrawal_verified_at,
-             bank_account_holder_name, bank_account_number, bank_ifsc_code, bank_name, bank_branch_name, country,
-             withdrawal_request_at, verified_by_admin_id, verified_by_admin_name
+      SELECT withdrawal_id, user_id, username, email, payment_method,
+             requested_amount_usd, transfer_amount_usd,
+             fee, fee_percentage, payment_address_upi_id, qr_payment_screenshot,
+             withdrawal_status, withdrawal_reject_reason,
+             DATE_FORMAT(withdrawal_verified_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_verified_at,
+             bank_account_holder_name, bank_account_number, bank_ifsc_code,
+             bank_name, bank_branch_name, country,
+             DATE_FORMAT(withdrawal_request_at, '%Y-%m-%d %H:%i:%s') AS withdrawal_request_at,
+             verified_by_admin_id, verified_by_admin_name, withdrawal_source
       FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION}
       WHERE withdrawal_id = ?
     `;
-
     const [rows] = await queryDatabase(sql, [id]);
     if (rows.length === 0) {
-      return res.status(404).json({
-        status: 'error',
-        message: ERROR_MESSAGES.WITHDRAWAL_NOT_FOUND
-      });
+      return res.status(404).json({ status: 'error', message: ERROR_MESSAGES.WITHDRAWAL_NOT_FOUND });
     }
-
     res.json(rows[0]);
-
   } catch (error) {
     console.error("Failed to fetch withdrawal:", error);
-    res.status(500).json({
-      status: "error",
-      message: ERROR_MESSAGES.WITHDRAWAL_FETCH_FAILED,
-      error: error.message
-    });
+    res.status(500).json({ status: "error", message: ERROR_MESSAGES.WITHDRAWAL_FETCH_FAILED, error: error.message });
   }
 };
 
@@ -335,111 +314,175 @@ const getWithdrawalById = async (req, res) => {
 const updateWithdrawalStatus = async (req, res) => {
   try {
     const { id } = req.params;
-    const { withdrawal_status, withdrawal_reject_reason, verified_by_admin_id, verified_by_admin_name } = req.body;
+    const {
+      withdrawal_status, withdrawal_reject_reason,
+      verified_by_admin_id, verified_by_admin_name,
+      username, payment_method, currency_name, transaction_id,
+      enter_amount, requested_amount_usd, transfer_amount_usd,
+      fee_percentage, fee, bank_name, bank_account_number,
+      bank_holder_name, withdrawal_request_at,
+      edited_by_admin_id, edited_by_admin_name,
+    } = req.body;
 
-    if (!withdrawal_status || !["pending", "completed", "rejected"].includes(withdrawal_status)) {
-      return res.status(400).json({
-        status: "error",
-        message: ERROR_MESSAGES.WITHDRAWAL_UPDATE_FAILED
-      });
+    if (!withdrawal_status) {
+      return res.status(400).json({ status: "error", message: ERROR_MESSAGES.WITHDRAWAL_UPDATE_FAILED });
     }
 
-    // Fetch withdrawal + user details
+    // Fetch existing withdrawal
     const [rows] = await queryDatabase(
-      `
-        SELECT 
-          w.withdrawal_id,
-          w.transfer_amount_usd,
-          w.requested_amount_usd,
-          w.user_id,
-          u.email AS user_email,
-          u.username
-        FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION} w
-        JOIN ${TABLES.REGISTER} u ON w.user_id = u.id
-        WHERE w.withdrawal_id = ?
-      `,
+      `SELECT w.withdrawal_id, w.transfer_amount_usd, w.requested_amount_usd, w.user_id, u.email AS user_email, u.username
+       FROM ${TABLES.USER_WITHDRAWAL_TRANSACTION} w
+       JOIN ${TABLES.REGISTER} u ON w.user_id = u.id
+       WHERE w.withdrawal_id = ?`,
       [id]
     );
-
     if (!rows || rows.length === 0) {
-      return res.status(404).json({
-        status: "error",
-        message: "Withdrawal record not found."
-      });
+      return res.status(404).json({ status: "error", message: "Withdrawal record not found." });
     }
 
     const withdrawal = rows[0];
     const user_id = withdrawal.user_id;
-    const amount = parseFloat(withdrawal.requested_amount_usd);
+    const refundAmount = parseFloat(requested_amount_usd ?? withdrawal.requested_amount_usd);
 
-    // IF REJECTED → REFUND LOGIC
+    // Refund on rejection
     if (withdrawal_status === "rejected") {
-      // Fetch user wallet balance
       const [userWallet] = await queryDatabase(
         `SELECT wallet FROM ${TABLES.LIVE_USERS_WALLET} WHERE user_id = ?`,
         [user_id]
       );
-
-      if (userWallet.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: "User wallet not found.",
-        });
+      if (!userWallet || userWallet.length === 0) {
+        return res.status(404).json({ success: false, message: "User wallet not found." });
       }
-
       const currentBalance = parseFloat(userWallet[0].wallet);
-
-      // Refund amount back to wallet
-      const newBalance = currentBalance + amount;
-
       await queryDatabase(
         `UPDATE ${TABLES.LIVE_USERS_WALLET} SET wallet = ? WHERE user_id = ?`,
-        [newBalance, user_id]
+        [currentBalance + refundAmount, user_id]
       );
     }
 
+    // ✅ FIX: Pure string conversion — NO new Date()
+    let formattedWithdrawalRequestAt = null;
+    if (withdrawal_request_at) {
+      if (withdrawal_request_at.includes('T')) {
+        const [datePart, timePart] = withdrawal_request_at.split('T');
+        const [hours, minutes] = timePart.split(':');
+        formattedWithdrawalRequestAt = `${datePart} ${hours}:${minutes}:00`;
+      } else {
+        formattedWithdrawalRequestAt = withdrawal_request_at;
+      }
+    }
+
+    // Build dynamic UPDATE
+    const setClauses = [];
+    const values = [];
+
+    setClauses.push("withdrawal_status = ?");
+    values.push(withdrawal_status);
+
+    setClauses.push("withdrawal_reject_reason = ?");
+    values.push(withdrawal_reject_reason || null);
+
+    setClauses.push(`withdrawal_verified_at = CASE WHEN ? IN ('completed', 'rejected') THEN UTC_TIMESTAMP() ELSE withdrawal_verified_at END`);
+    values.push(withdrawal_status);
+
+    setClauses.push("verified_by_admin_id = ?");
+    values.push(verified_by_admin_id || null);
+
+    setClauses.push("verified_by_admin_name = ?");
+    values.push(verified_by_admin_name || null);
+
+    // Editable fields — only add if provided
+    const editableFields = {
+      username, payment_method, currency_name, transaction_id,
+      enter_amount, requested_amount_usd, transfer_amount_usd,
+      fee_percentage, fee, bank_name, bank_account_number, bank_holder_name
+    };
+
+    for (const [key, val] of Object.entries(editableFields)) {
+      if (val !== undefined && val !== null) {
+        setClauses.push(`${key} = ?`);
+        values.push(val);
+      }
+    }
+
+    // ✅ Datetime — only update if admin actually changed it
+    if (formattedWithdrawalRequestAt !== null) {
+      setClauses.push("withdrawal_request_at = ?");
+      values.push(formattedWithdrawalRequestAt);
+    }
+
+    values.push(id);
+
     const sql = `
       UPDATE ${TABLES.USER_WITHDRAWAL_TRANSACTION}
-      SET withdrawal_status = ?, withdrawal_reject_reason = ?,
-          withdrawal_verified_at = CASE WHEN ? IN ('completed', 'rejected') THEN NOW() ELSE withdrawal_verified_at END,
-          verified_by_admin_id = ?,
-          verified_by_admin_name = ?
+      SET ${setClauses.join(", ")}
       WHERE withdrawal_id = ?
     `;
 
-    await queryDatabase(sql, [
-      withdrawal_status,
-      withdrawal_reject_reason || null,
-      withdrawal_status,
-      verified_by_admin_id || null,
-      verified_by_admin_name || null,
-      id
-    ]);
+    const [result] = await queryDatabase(sql, values);
 
-    // Send email notification
-    // await getWithdrawalEmail({
-    //   toEmail: withdrawal.user_email,
-    //   username: withdrawal.username,
-    //   amount: withdrawal.transfer_amount_usd,
-    //   status: withdrawal_status,
-    //   withdrawal_reject_reason: withdrawal_reject_reason || null
-    // });
+    console.log(`Withdrawal ${id} updated — affectedRows: ${result.affectedRows}, changedRows: ${result.changedRows}`);
 
-    res.json({
-      status: "success",
-      message: SUCCESS_MESSAGES.WITHDRAWAL_UPDATED,
-      withdrawal_status,
-      withdrawal_reject_reason
-    });
+    res.json({ status: "success", message: SUCCESS_MESSAGES.WITHDRAWAL_UPDATED });
 
   } catch (error) {
     console.error("Failed to update withdrawal:", error);
-    res.status(500).json({
-      status: "error",
-      message: ERROR_MESSAGES.WITHDRAWAL_UPDATE_FAILED,
-      error: error.message
-    });
+    res.status(500).json({ status: "error", message: ERROR_MESSAGES.WITHDRAWAL_UPDATE_FAILED, error: error.message });
   }
+};
+
+const hideWithdrawal = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
+
+        await queryDatabase(
+            `UPDATE ${TABLES.USER_WITHDRAWAL_TRANSACTION}
+             SET is_hidden = 1,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE withdrawal_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Withdrawal hidden successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
+};
+
+const restoreWithdrawal = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
+
+        await queryDatabase(
+            `UPDATE ${TABLES.USER_WITHDRAWAL_TRANSACTION}
+             SET is_hidden = 0,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE withdrawal_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Withdrawal restored successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
 };
 
 module.exports = {
@@ -448,5 +491,8 @@ module.exports = {
   getWithdrawals,
   getWithdrawalById,
   updateWithdrawalStatus,
-  getWithdrawalByUserId
+  getWithdrawalByUserId,
+  getAdminWithdrawalByUserId,
+  hideWithdrawal,
+  restoreWithdrawal
 };

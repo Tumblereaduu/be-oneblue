@@ -39,4 +39,10 @@ router.put('/order/update/:id', orderController.updateOrder);
 // Get active, pending, completed, cancelled orders by User ID
 router.get("/", orderController.getOrdersByUserID);
 
+// hide order
+router.put('/:id/hide', orderController.hideOrder);
+
+// restore order
+router.put('/:id/unhide', orderController.restoreOrder);
+
 module.exports = router;

@@ -6,6 +6,8 @@ const TABLES = {
     USER_SUPPORT: "support",
     SUPPORT_MESSAGES: "support_messages",
 
+    DEMO_FUND_HISTORY: "demo_fund_history",
+
     DEMO_USERS_WALLET: "demo_users_wallet",
     LIVE_USERS_WALLET: "live_users_wallet",
 

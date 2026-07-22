@@ -23,6 +23,7 @@ router.put('/user/status/:id',authController.updateByUser);
 router.post("/login", authController.login);
 router.post("/logout", authController.authMiddleware,authController.logout);
 router.get("/user-login/:id",authController.getUserLoginHistory);
+router.post("/manual-logout",authController.manualLogout);
 
 
 module.exports = router;
