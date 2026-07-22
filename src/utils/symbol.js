@@ -7,7 +7,12 @@ function normalizeSymbol(symbol, format = 'SLASH') {
   if (s === 'US30USD') {
     return format === 'SLASH' ? 'US30/USD' : 'US30USD';
   } ;
-
+  if (s === 'USOIL'){
+    return format === 'SLASH' ? 'US/OIL' : 'USOIL';
+  };
+  if (s === 'UKOIL'){
+    return format === 'SLASH' ? 'UK/OIL' : 'UKOIL';
+  };
   // If already has slash
   if (s.includes('/')) {
     if (format === 'NOSLASH') return s.replace('/', '');

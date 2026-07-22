@@ -500,7 +500,6 @@ UPDATE banner
 SET location = 'dashboard' 
 WHERE location IS NULL OR location = '';
 
-
 -- Deposit table
 ALTER TABLE deposit_transactions ADD COLUMN verified_by_admin_id INT NULL;
 ALTER TABLE deposit_transactions ADD COLUMN verified_by_admin_name VARCHAR(255) NULL;
@@ -517,3 +516,39 @@ ALTER TABLE users ADD COLUMN photo_verified_by_admin_name VARCHAR(255) NULL;
 -- Support table
 ALTER TABLE support ADD COLUMN closed_by_admin_id INT NULL;
 ALTER TABLE support ADD COLUMN closed_by_admin_name VARCHAR(255) NULL;
+
+-- live user order
+ALTER TABLE live_users_orders
+ADD COLUMN is_hidden TINYINT(1) DEFAULT 0,
+ADD COLUMN hidden_by INT NULL,
+ADD COLUMN hidden_at DATETIME NULL;
+
+-- deposit
+ALTER TABLE deposit_transactions
+ADD COLUMN is_hidden TINYINT(1) DEFAULT 0,
+ADD COLUMN hidden_by INT NULL,
+ADD COLUMN hidden_at DATETIME NULL;
+
+-- withdrawal
+ALTER TABLE withdrawal_transactions
+ADD COLUMN is_hidden TINYINT(1) DEFAULT 0,
+ADD COLUMN hidden_by INT NULL,
+ADD COLUMN hidden_at DATETIME NULL;
+
+-- Add ticket_source column to user_support table
+ALTER TABLE user_support ADD COLUMN ticket_source VARCHAR(20) DEFAULT 'website';
+
+ALTER TABLE user_deposit_transaction ADD COLUMN deposit_source VARCHAR(20) DEFAULT 'website' COMMENT 'Source: website or mobile_app';
+
+-- Update existing NULL values to 'website'
+UPDATE user_support SET ticket_source = 'website' WHERE ticket_source IS NULL;
+
+ALTER TABLE support_tickets ADD COLUMN ticket_source VARCHAR(20) DEFAULT 'website' COMMENT 'Source: website or mobile_app';
+
+ALTER TABLE user_kyc_details ADD COLUMN kyc_source VARCHAR(20) DEFAULT 'website' COMMENT 'Source: website or mobile_app';
+
+ALTER TABLE live_users_orders ADD COLUMN trade_source VARCHAR(50) DEFAULT 'website' COMMENT 'website or mobile_app';
+
+ALTER TABLE live_users_orders ADD COLUMN close_source VARCHAR(50) DEFAULT NULL COMMENT 'website or mobile_app - which platform closed the trade';
+
+ALTER TABLE users_login ADD COLUMN login_source VARCHAR(50) DEFAULT 'website' COMMENT 'website or mobile_app';

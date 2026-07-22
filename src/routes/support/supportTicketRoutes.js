@@ -48,5 +48,7 @@ router.put("/close/:ticket_id", supportTicketController.endChat);
 
 router.put("/reopen/:ticket_id", supportTicketController.reopenChat);
 
+router.put("/messages/seen/:ticket_id", supportTicketController.markMessagesAsSeen);
+
 
 module.exports = router;

@@ -1,3 +1,4 @@
+// depositController.js
 const { queryDatabase } = require("../../config/db");
 const { TABLES } = require("../../config/tables");
 const { ERROR_MESSAGES, SUCCESS_MESSAGES } = require("../../utils/errors");
@@ -100,16 +101,23 @@ const createDeposit = async (req, res) => {
       usdt_address,
       bank_account_number,
       bank_holder_name,
-      bank_name
+      bank_name,
+      deposit_source
     } = req.body;
- const ALLOWED_PAYMENT_METHODS = ["upi", "usdt", "bitcoin", "usdttrc20", "usdterc20"];
+ const ALLOWED_PAYMENT_METHODS = ["upi", "usdt", "bitcoin", "usdttrc20", "usdterc20", "bank_transfer"];
      const normalizedMethod = payment_method?.trim().toLowerCase().replace(/\s+/g, "_");
      if (!ALLOWED_PAYMENT_METHODS.includes(normalizedMethod)) {
-  return res.status(400).json({
-    status: "error",
-    message: "Invalid payment method"
-  });
-}
+        return res.status(400).json({
+          status: "error",
+          message: "Invalid payment method"
+        });
+      }
+
+    // Validate deposit source - must be either 'website' or 'mobile_app'
+    const ALLOWED_SOURCES = ["website", "mobile_app"];
+    const normalizedSource = deposit_source?.trim().toLowerCase().replace(/\s+/g, "_") || "website";
+    const validSource = ALLOWED_SOURCES.includes(normalizedSource) ? normalizedSource : "website";
+
     // Validate required fields
     if (!user_id || !username || !email || !payment_method || !transaction_id || !enter_amount) {
       return res.status(400).json({
@@ -178,8 +186,8 @@ const createDeposit = async (req, res) => {
       (user_id, username, email, payment_method, currency_name, transaction_id, enter_amount,
        requested_amount_usd, transfer_amount_usd, fee, fee_percentage,
        deposit_request_at, deposit_status, deposit_reject_reason, deposit_verified_at,
-       upi_id, usdt_address, bank_account_number, bank_holder_name, bank_name, payment_screenshot) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'Pending', NULL, NULL, ?, ?, ?, ?, ?, ?)`;
+       upi_id, usdt_address, bank_account_number, bank_holder_name, bank_name, payment_screenshot, deposit_source) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'Pending', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`;
 
         const [result] = await queryDatabase(query, [
       user_id,
@@ -198,15 +206,17 @@ const createDeposit = async (req, res) => {
       bank_account_number || null,
       bank_holder_name || null,
       bank_name || null,
-      payment_screenshot
+      payment_screenshot,
+      validSource
     ]);
-    console.log("Deposit Inserted:", result.insertId);
+    console.log("Deposit Inserted:", result.insertId, "Source:", validSource );
 
     res.json({
       status: "success",
       message: SUCCESS_MESSAGES.DEPOSIT_CREATED,
       deposit_id: result.insertId,
-      payment_screenshot
+      payment_screenshot,
+      deposit_source: validSource
     });
 
     } catch (error) {
@@ -228,7 +238,7 @@ const getDepositById = async (req, res) => {
                  enter_amount, requested_amount_usd, transfer_amount_usd, fee, fee_percentage, payment_screenshot,
                  deposit_request_at, deposit_status, deposit_reject_reason, deposit_verified_at,
                  upi_id, usdt_address, bank_account_number, bank_holder_name, bank_name,
-                 verified_by_admin_id, verified_by_admin_name
+                 verified_by_admin_id, verified_by_admin_name, deposit_source
                  FROM ${TABLES.USER_DEPOSIT_TRANSACTION}
                  WHERE deposit_id = ?`;
 
@@ -257,7 +267,66 @@ const getDepositsByUserId = async (req, res) => {
 
   try {
     const { id } = req.params
-    const sql = `select deposit_id, user_id, payment_method, transaction_id, transfer_amount_usd, enter_amount, requested_amount_usd, deposit_status, deposit_request_at, deposit_reject_reason from ${TABLES.USER_DEPOSIT_TRANSACTION} where user_id=? ORDER BY deposit_request_at  DESC`
+    const sql = `SELECT
+        deposit_id,
+        user_id,
+        payment_method,
+        transaction_id,
+        transfer_amount_usd,
+        enter_amount,
+        requested_amount_usd,
+        deposit_status,
+        DATE_FORMAT(
+            deposit_request_at,
+            '%Y-%m-%d %H:%i:%s'
+        ) AS deposit_request_at,
+        deposit_reject_reason,
+        deposit_source
+    FROM ${TABLES.USER_DEPOSIT_TRANSACTION}
+    WHERE user_id = ?
+    AND is_hidden = 0
+    ORDER BY deposit_request_at DESC
+    `;
+    const [rows] = await queryDatabase(sql, [id])
+
+    const totalAmount = rows.reduce((sum, dep) => sum + Number(dep.transfer_amount_usd), 0)
+
+    res.json({
+      deposit: rows,
+      totalAmount
+    })
+  } catch (error) {
+    console.error("Failed to fetch the error", error);
+    res.status(500).json({ status: "error", message: error.message })
+
+  }
+}
+
+// Fetch Admin deposits list by user ID
+const getAdminDepositsByUserId = async (req, res) => {
+
+  try {
+    const { id } = req.params
+    const sql = `SELECT
+        deposit_id,
+        user_id,
+        payment_method,
+        transaction_id,
+        transfer_amount_usd,
+        enter_amount,
+        requested_amount_usd,
+        deposit_status,
+        is_hidden,
+        DATE_FORMAT(
+            deposit_request_at,
+            '%Y-%m-%d %H:%i:%s'
+        ) AS deposit_request_at,
+        deposit_reject_reason,
+        deposit_source
+    FROM ${TABLES.USER_DEPOSIT_TRANSACTION}
+    WHERE user_id = ?
+    ORDER BY deposit_request_at DESC
+    `;
     const [rows] = await queryDatabase(sql, [id])
 
     const totalAmount = rows.reduce((sum, dep) => sum + Number(dep.transfer_amount_usd), 0)
@@ -280,7 +349,7 @@ const getAllDepositList = async (req, res) => {
              o.enter_amount, o.requested_amount_usd, o.transfer_amount_usd, o.fee, o.fee_percentage,
              o.deposit_request_at, o.deposit_status, o.deposit_reject_reason, o.deposit_verified_at,
              o.upi_id, o.usdt_address, o.bank_account_number, o.bank_holder_name, o.bank_name, u.is_lp_added,
-             o.verified_by_admin_id, o.verified_by_admin_name
+             o.verified_by_admin_id, o.verified_by_admin_name, o.deposit_source
       FROM ${TABLES.USER_DEPOSIT_TRANSACTION} o JOIN ${TABLES.REGISTER} u ON u.id = o.user_id ORDER BY o.deposit_request_at  DESC`
 
         const [rows] = await queryDatabase(sql)
@@ -299,13 +368,48 @@ const getAllDepositList = async (req, res) => {
 const updateDepositByID = async (req, res) => {
     try {
         const { id } = req.params;
-        const { deposit_status, deposit_reject_reason, verified_by_admin_id, verified_by_admin_name } = req.body;
+        const { 
+            deposit_status, 
+            deposit_reject_reason, 
+            verified_by_admin_id, 
+            verified_by_admin_name,
+            // Editable fields
+            username,
+            payment_method,
+            currency_name,
+            transaction_id,
+            enter_amount,
+            requested_amount_usd,
+            transfer_amount_usd,
+            fee_percentage,
+            fee,
+            bank_name,
+            bank_account_number,
+            bank_holder_name,
+            deposit_request_at,
+            edited_by_admin_id,
+            edited_by_admin_name
+        } = req.body;
+
+        // Always require deposit_status
         if (!deposit_status) {
             return res.status(400).json({
                 status: "error",
                 message: ERROR_MESSAGES.MISSING_FIELDS,
             })
         }
+
+        // Log what backend received for debugging
+        console.log("=== BACKEND RECEIVED UPDATE FOR DEPOSIT ID:", id, "===");
+        console.log("enter_amount received:", enter_amount, typeof enter_amount);
+        console.log("transfer_amount_usd received:", transfer_amount_usd, typeof transfer_amount_usd);
+        console.log("requested_amount_usd received:", requested_amount_usd, typeof requested_amount_usd);
+        console.log("fee_percentage received:", fee_percentage, typeof fee_percentage);
+        console.log("fee received:", fee, typeof fee);
+        console.log("username received:", username);
+        console.log("transaction_id received:", transaction_id);
+        console.log("deposit_request_at received:", deposit_request_at);
+        console.log("================================================");
 
          // Fetch deposit + user details
         const [rows] = await queryDatabase(
@@ -332,16 +436,125 @@ const updateDepositByID = async (req, res) => {
 
         const deposit = rows[0];
 
-        const sql = `
-      UPDATE ${TABLES.USER_DEPOSIT_TRANSACTION}
-      SET deposit_status = ?, deposit_reject_reason = ?, 
-          deposit_verified_at = CASE WHEN ? IN ('completed', 'rejected') THEN NOW() ELSE deposit_verified_at END,
-          verified_by_admin_id = ?,
-          verified_by_admin_name = ?
-      WHERE deposit_id = ?
-    `;
 
-        await queryDatabase(sql, [deposit_status, deposit_reject_reason || null, deposit_status, verified_by_admin_id || null, verified_by_admin_name || null, id])
+        let formattedDepositRequestAt = deposit_request_at;
+
+        if (deposit_request_at) {
+            const d = new Date(deposit_request_at);
+
+            formattedDepositRequestAt =
+              d.getFullYear() +
+              "-" +
+              String(d.getMonth() + 1).padStart(2, "0") +
+              "-" +
+              String(d.getDate()).padStart(2, "0") +
+              " " +
+              String(d.getHours()).padStart(2, "0") +
+              ":" +
+              String(d.getMinutes()).padStart(2, "0") +
+              ":" +
+              String(d.getSeconds()).padStart(2, "0");
+        }
+
+        // Build dynamic SET clauses
+        const setClauses = [];
+        const values = [];
+
+        // Status fields — always include
+        setClauses.push('deposit_status = ?');
+        values.push(deposit_status);
+
+        setClauses.push('deposit_reject_reason = ?');
+        values.push(deposit_reject_reason || null);
+
+        setClauses.push(`deposit_verified_at = CASE WHEN ? IN ('completed', 'rejected') THEN NOW() ELSE deposit_verified_at END`);
+        values.push(deposit_status);
+
+        setClauses.push('verified_by_admin_id = ?');
+        values.push(verified_by_admin_id || null);
+
+        setClauses.push('verified_by_admin_name = ?');
+        values.push(verified_by_admin_name || null);
+
+        // Editable fields — only add if explicitly sent (not null/undefined)
+        if (username !== undefined && username !== null) {
+            setClauses.push('username = ?');
+            values.push(username);
+        }
+        if (payment_method !== undefined && payment_method !== null) {
+            setClauses.push('payment_method = ?');
+            values.push(payment_method);
+        }
+        if (currency_name !== undefined && currency_name !== null) {
+            setClauses.push('currency_name = ?');
+            values.push(currency_name);
+        }
+        if (transaction_id !== undefined && transaction_id !== null) {
+            setClauses.push('transaction_id = ?');
+            values.push(transaction_id);
+        }
+        if (enter_amount !== undefined && enter_amount !== null) {
+            setClauses.push('enter_amount = ?');
+            values.push(enter_amount);
+        }
+        if (requested_amount_usd !== undefined && requested_amount_usd !== null) {
+            setClauses.push('requested_amount_usd = ?');
+            values.push(requested_amount_usd);
+        }
+        if (transfer_amount_usd !== undefined && transfer_amount_usd !== null) {
+            setClauses.push('transfer_amount_usd = ?');
+            values.push(transfer_amount_usd);
+        }
+        if (fee_percentage !== undefined && fee_percentage !== null) {
+            setClauses.push('fee_percentage = ?');
+            values.push(fee_percentage);
+        }
+        if (fee !== undefined && fee !== null) {
+            setClauses.push('fee = ?');
+            values.push(fee);
+        }
+        if (formattedDepositRequestAt !== undefined && formattedDepositRequestAt !== null) {
+            setClauses.push('deposit_request_at = ?');
+            values.push(formattedDepositRequestAt);
+        }
+        if (bank_name !== undefined && bank_name !== null) {
+            setClauses.push('bank_name = ?');
+            values.push(bank_name);
+        }
+        if (bank_account_number !== undefined && bank_account_number !== null) {
+            setClauses.push('bank_account_number = ?');
+            values.push(bank_account_number);
+        }
+        if (bank_holder_name !== undefined && bank_holder_name !== null) {
+            setClauses.push('bank_holder_name = ?');
+            values.push(bank_holder_name);
+        }
+
+        // WHERE id
+        values.push(id);
+
+        const sql = `
+            UPDATE ${TABLES.USER_DEPOSIT_TRANSACTION}
+            SET ${setClauses.join(', ')}
+            WHERE deposit_id = ?
+        `;
+
+        console.log("=== FINAL SQL ===");
+        console.log(sql);
+        console.log("VALUES:", values);
+        console.log("==================");
+
+        const [result] = await queryDatabase(sql, values);
+
+        console.log("=== UPDATE RESULT ===");
+        console.log("affectedRows:", result.affectedRows);
+        console.log("changedRows:", result.changedRows);
+        console.log("====================");
+
+        // Log who edited
+        if (edited_by_admin_id || edited_by_admin_name) {
+            console.log(`Deposit ${id} details edited by admin: ${edited_by_admin_name || edited_by_admin_id}`);
+        }
 
         res.json({
             status: "success",
@@ -366,5 +579,58 @@ const updateDepositByID = async (req, res) => {
     }
 };
 
+const hideDeposit = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
 
-module.exports = { createDeposit, depositPaymentUpload, getAllDepositList, updateDepositByID, getDepositById, getDepositsByUserId };
+        await queryDatabase(
+            `UPDATE ${TABLES.USER_DEPOSIT_TRANSACTION}
+             SET is_hidden = 1,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE deposit_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Deposit hidden successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
+};
+
+const restoreDeposit = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const adminId = req.admin_name;
+
+        await queryDatabase(
+            `UPDATE ${TABLES.USER_DEPOSIT_TRANSACTION}
+             SET is_hidden = 0,
+                 hidden_by = ?,
+                 hidden_at = NOW()
+             WHERE deposit_id = ?`,
+            [adminId, id]
+        );
+
+        return res.json({
+            success: true,
+            message: "Deposit restored successfully."
+        });
+
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: err.message
+        });
+    }
+};
+
+module.exports = { createDeposit, depositPaymentUpload, getAllDepositList, updateDepositByID, getDepositById, getDepositsByUserId, getAdminDepositsByUserId, hideDeposit, restoreDeposit };

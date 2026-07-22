@@ -14,6 +14,7 @@ router.get("/lpactive", liveOrderController.getLpUsersActiveOrders);
 router.get("/cancelled", liveOrderController.getCancelledOrders);
 router.get("/democancelled/:userId", liveOrderController.getDemoCancelledOrders);
 router.get("/active/:userId",liveOrderController. getUserActiveOrders);
+router.get("/pending/:userId",liveOrderController.getUserPendingOrders);
 router.get("/cancelled/:userId",liveOrderController. getUserCancelledOrders);
 
 

@@ -102,6 +102,7 @@ const adminEmailRoutes = require("./src/routes/emailphone/emailPhoneRoutes");
 const ibRoutes = require("./src/routes/ib/ibRoutes");
 const ibkycRoutes = require("./src/routes/ibkyc/ibkycRoutes");
 const { loadSpreadValuesFromDB } = require("./src/controllers/orders/spreadController");
+const accountDeleteRoutes = require("./src/routes/accountdelete/accountDeleteRoutes");
 
 
 app.use('/', demoRoutes);
@@ -116,6 +117,7 @@ app.use('/api/withdrawal', withdrawalRoutes);
 app.use('/api/support', supportTicketRoutes);
 app.use('/api/kyc', kycRoutes);
 app.use('/api/demoaccount', demoAccountRoutes);
+app.use('/api/accountdelete', accountDeleteRoutes);
 
 //Admin
 app.use('/api/wallet', walletRoutes);
@@ -130,6 +132,14 @@ app.use('/api/banner',bannerRoutes);
 app.use('/api/contact',adminEmailRoutes);
 app.use('/api/ib',ibRoutes);
 app.use('/api/ib/kyc',ibkycRoutes);
+
+// ─── Insights Admin Auth ───
+const insightsAdminRoutes = require('./routes/insights/insightsAdminRoutes');
+app.use('/api/insights-admin', insightsAdminRoutes);
+
+// ─── Insights (Signals & News) ───
+const insightsRoutes = require('./routes/insights/insightsRoutes');
+app.use('/api/insights', insightsRoutes);
 
 
 init1ForgeSocketConn(io, API_KEY);

@@ -747,18 +747,23 @@ const login = async (req, res) => {
       return res.status(400).json({ error: "Invalid email or password" });
     }
 
-    // Generate JWT
+    // Generate JWT with tokenVersion
     const token = jwt.sign(
-      { id: user.id, email: user.email, username: user.username },
+      { id: user.id, email: user.email, username: user.username, tokenVersion: user.token_version || 1 },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRE || "12h" }
     );
 
     console.log("token", token)
 
-    // Store value in user_login table
+    // Store value in users_login table
+    const loginSource = req.body.login_source || "website";
 
-    await queryDatabase(`INSERT INTO ${TABLES.USER_LOGIN_HISTORY} (user_id,action) VALUES(?,'login')`, [user.id]);
+    await queryDatabase(
+      `INSERT INTO ${TABLES.USER_LOGIN_HISTORY} (user_id, action, login_source) 
+       VALUES (?, 'login', ?)`,
+      [user.id, loginSource]
+    );
 
     return res.json({
       status: 'success',
@@ -867,7 +872,7 @@ const authMiddleware = async (req, res, next) => {
 
     // DB user status check
     const [rows] = await queryDatabase(
-      `SELECT id, username, email, user_status 
+      `SELECT id, username, email, user_status, token_version
        FROM users 
        WHERE id = ?`,
       [decoded.id]
@@ -889,6 +894,18 @@ const authMiddleware = async (req, res, next) => {
         status: "error",
         error: "INACTIVE_ACCOUNT",
         message: "Your account has been deactivated. Please contact admin.",
+      });
+    }
+
+    // Check token_version: if JWT token_version doesn't match DB token_version, token is invalidated
+    const jwtTokenVersion = decoded.tokenVersion || 1;
+    const dbTokenVersion = user.token_version || 1;
+
+    if (jwtTokenVersion !== dbTokenVersion) {
+      return res.status(401).json({
+        status: "error",
+        error: "SESSION_EXPIRED",
+        message: "Your session has expired. Please log in again.",
       });
     }
 
@@ -924,8 +941,15 @@ const logout = async (req, res) => {
     // add token to blacklist
     tokenBlacklist.push(token);
 
-    // Logout store in user_login table
-    await queryDatabase(`INSERT INTO ${TABLES.USER_LOGIN_HISTORY} (user_id,action) VALUES (?,'logout')`, [req.user.id]);
+    // Logout store in users_login table
+    // App/Web body la login_source send pannum, illana default "website"
+    const logoutSource = req.body.login_source || "website";
+
+    await queryDatabase(
+      `INSERT INTO ${TABLES.USER_LOGIN_HISTORY} (user_id, action, login_source) 
+       VALUES (?, 'logout', ?)`,
+      [req.user.id, logoutSource]
+    );
 
     return res.json({
       status: 'success',
@@ -1049,7 +1073,7 @@ const getSingleUser = async (req, res) => {
     }
 
     const [rows] = await queryDatabase(`SELECT 
-      id, username, email, whatsapp_number, date_of_birth, nationality, country, city, ib_status, monitor_status, user_status, is_lp_added FROM ${TABLES.REGISTER} WHERE id =?`, [id]);
+      id, username, email, whatsapp_number, date_of_birth, nationality, country, city, ib_status, monitor_status, user_status, is_lp_added,referred_by_id FROM ${TABLES.REGISTER} WHERE id =?`, [id]);
 
     if (!rows || rows.length === 0) {
       return res.status(404).json({
@@ -1240,12 +1264,12 @@ const updateByUser = async (req, res) => {
 
 const getUserLoginHistory = async (req, res) => {
   try {
-    const { id} = req.params;
+    const { id } = req.params;
     if (!id) {
       return res.status(400).json({ status: "error", message: "User id is required" });
     }
 
-    const sql = `SELECT * FROM ${TABLES.USER_LOGIN_HISTORY} WHERE user_id=? ORDER BY created_at DESC`;
+    const sql = `SELECT id, user_id, created_at, login_source, action FROM ${TABLES.USER_LOGIN_HISTORY} WHERE user_id=? ORDER BY created_at DESC`;
     const [rows] = await queryDatabase(sql, [id]);
 
     if (!rows || rows.length === 0) {
@@ -1264,6 +1288,57 @@ const getUserLoginHistory = async (req, res) => {
     return res.status(500).json({ status: "error", message: "Internal server error" });
   }
 }
+
+// Admin Manual Force Logout - Increment token_version to invalidate all existing tokens
+const manualLogout = async (req, res) => {
+  try {
+    const { user_id } = req.body;
+
+    if (!user_id) {
+      return res.status(400).json({
+        status: "error",
+        error: "MISSING_FIELDS",
+        message: "user_id is required"
+      });
+    }
+
+    // Validate that user exists
+    const [userRows] = await queryDatabase(
+      `SELECT id, token_version FROM ${TABLES.REGISTER} WHERE id = ?`,
+      [user_id]
+    );
+
+    if (!userRows || userRows.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        error: "USER_NOT_FOUND",
+        message: "User not found"
+      });
+    }
+
+    const user = userRows[0];
+    const newTokenVersion = (user.token_version || 1) + 1;
+
+    // Increment token_version by 1 (invalidates all existing tokens for this user)
+    await queryDatabase(
+      `UPDATE ${TABLES.REGISTER} SET token_version = ? WHERE id = ?`,
+      [newTokenVersion, user_id]
+    );
+
+    return res.json({
+      status: "success",
+      message: "User has been force logged out. All their existing tokens are now invalid."
+    });
+
+  } catch (error) {
+    console.error("manualLogout error:", error);
+    return res.status(500).json({
+      status: "error",
+      message: "Failed to force logout user",
+      error: error.message
+    });
+  }
+};
 
 
 
@@ -1289,5 +1364,6 @@ module.exports = {
   getSingleUser,
   updateByUser,
   addUser,
-  getUserLoginHistory
+  getUserLoginHistory,
+  manualLogout
 }

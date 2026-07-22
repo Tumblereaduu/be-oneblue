@@ -15,6 +15,7 @@ let io;
 // Constants
 const CONTRACT_SIZE = 100000; // 1 lot = 100k units for forex pairs
 const CONTRACT_SIZE_XAUUSD = 100; // Contract size for gold
+const CONTRACT_SIZE_DXY = 1000; // Contract size for dxy
 const CONTRACT_SIZE_SILVER = 5000; // Contract size for silver
 const CONTRACT_SIZE_COPPER = 2300; // Contract size for copper
 const B_PAIR  = ["US30USD", "BTCUSD", "ETHUSD"]
@@ -219,7 +220,7 @@ const checkAndAutoSquareOff = async (symbol) => {
         
         if (isCrypto) {
           pnl = order.type === 'BUY' ? (currentPrice - entryPrice) * order.lot_size : (entryPrice - currentPrice) * order.lot_size;
-        } else if (order.symbol === 'XAU/USD' || order.symbol === 'XPD/USD'){
+        } else if (order.symbol === 'XAU/USD' || order.symbol === 'XPD/USD' || order.symbol === 'XPT/USD'){
           const units = order.lot_size * CONTRACT_SIZE_XAUUSD;
           pnl = order.type === 'BUY' ? (currentPrice - entryPrice) * units : (entryPrice - currentPrice) * units;
         }
@@ -286,7 +287,7 @@ const demoCheckAndAutoSquareOff = async (symbol) =>{
 
           if (isCrypto){
             pnl = order.type === 'SELL'? (entryPrice-currentPrice) * order.lot_size : (currentPrice - entryPrice) * order.lot_size
-          }else if (order.symbol === 'XAU/USD' || order.symbol === 'XPD/USD'){
+          }else if (order.symbol === 'XAU/USD' || order.symbol === 'XPD/USD' || order.symbol === 'XPT/USD'){
             pnl = order.type === 'SELL' ? (entryPrice - currentPrice) * order.lot_size * CONTRACT_SIZE_XAUUSD : (currentPrice - entryPrice) * order.lot_size * CONTRACT_SIZE_XAUUSD
           }
           else if(order.symbol === 'XAG/USD'){
@@ -294,6 +295,9 @@ const demoCheckAndAutoSquareOff = async (symbol) =>{
           }
           else if (order.symbol === 'XCU/USD'){
             pnl = order.type === 'SELL' ? (entryPrice - currentPrice) * order.lot_size * CONTRACT_SIZE_COPPER : (currentPrice - entryPrice) * order.lot_size * CONTRACT_SIZE_COPPER
+          }
+          else if (order.symbol === 'DXY' || order.symbol ==='US/OIL'|| order.symbol ==='UK/OIL'){
+            pnl = order.type === 'SELL' ?  (entryPrice - currentPrice) * order.lot_size * CONTRACT_SIZE_DXY : (currentPrice - entryPrice) * order.lot_size * CONTRACT_SIZE_DXY
           }else{
             pnl = order.type === 'SELL' ? (entryPrice - currentPrice) * order.lot_size * CONTRACT_SIZE : (currentPrice - entryPrice) * order.lot_size * CONTRACT_SIZE
 
@@ -517,6 +521,12 @@ function init1ForgeSocketConn(serverIO, apiKey) {
       'CRYPTO:ETHUSD',
       'GMC:XAGUSD',
       'GMC:XPDUSD',
+      'GMC:XPTUSD',
+      'GMC:DXY',
+      'GMC:XNG',
+      'GMC:USOIL',
+      'GMC:UKOIL',
+      'ONA:NATGASUSD',
       'ONA:US30USD',
       'ONA:XCUUSD',
       'ONA:XAUUSD',
@@ -607,6 +617,13 @@ function init1ForgeSocketConn(serverIO, apiKey) {
       'CRYPTO:ETHUSD',
       'GMC:XAGUSD',
       'GMC:XPDUSD',
+      'GMC:XPTUSD',
+      'GMC:DXY',
+      'GMC:XNG',
+      'GMC:USOIL',
+      'GMC:UKOIL',
+      'ONA:NATGASUSD',
+      'ONA:US30USD',
       'ONA:XCUUSD',
       'ONA:XAUUSD',
       'ONA:AUDUSD',
