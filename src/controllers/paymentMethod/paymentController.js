@@ -71,6 +71,7 @@ const paymentMode = async (req, res) => {
   try {
     const {
       payment_mode,
+      nickname,
       address,
       deposit_status,
       withdrawal_status,
@@ -125,6 +126,7 @@ const paymentMode = async (req, res) => {
             `INSERT INTO ${TABLES.PAYMENT_METHOD_ADMIN}
             (
                 payment_mode,
+                nickname,
                 qr_code,
                 address,
                 deposit_status,
@@ -133,9 +135,10 @@ const paymentMode = async (req, res) => {
                 created_at,
                 updated_at
             )
-            VALUES(?,?,?,?,?,?,NOW(),NOW())`,
+            VALUES(?,?,?,?,?,?,?,NOW(),NOW())`,
             [
                 "upi",
+                nickname || null,
                 qrCodeUrl,
                 address,
                 deposit_status || "inactive",
@@ -498,6 +501,7 @@ const updatePaymentMode = async (req, res) => {
 
     const {
       payment_mode,
+      nickname,
       address,
       deposit_status,
       withdrawal_status,
@@ -560,12 +564,14 @@ const updatePaymentMode = async (req, res) => {
       let sql = `
         UPDATE ${TABLES.PAYMENT_METHOD_ADMIN}
         SET
+          nickname = ?,
           address = ?,
           deposit_status = ?,
           withdrawal_status = ?,
       `;
 
       const params = [
+        nickname || null,
         address,
         deposit_status,
         withdrawal_status,

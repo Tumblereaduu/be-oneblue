@@ -132,8 +132,25 @@ const placeOrder = async (req, res) => {
 
     // 1forge provides: s (symbol), p (mid price), b (bid), a (ask), t (timestamp)
     const currentPrice = parseFloat(priceObj.p || priceObj.price);
-    const spreadPips = getSpread(symbol);
-    const spreadInPrice = getSpreadInPrice(symbol, spreadPips);
+    // const spreadPips = getSpread(symbol);
+    // const spreadInPrice = getSpreadInPrice(symbol, spreadPips);
+    // Check user-specific spread first, then fall back to global spread
+let spreadPips = getSpread(symbol);
+
+// Check if this user has individual spread override for this symbol
+const [userSpreadRows] = await queryDatabase(
+  `SELECT spread FROM user_spreads WHERE user_id = ? AND symbol = ?`,
+  [user_id, symbol]
+);
+if (userSpreadRows && userSpreadRows.length > 0) {
+  spreadPips = parseFloat(userSpreadRows[0].spread);
+  console.log(`[User Spread] User ${user_id} has custom spread ${spreadPips} pips for ${symbol}`);
+} else {
+  console.log(`[Global Spread] Using global spread ${spreadPips} pips for ${symbol}`);
+}
+
+const spreadInPrice = getSpreadInPrice(symbol, spreadPips);
+console.log(`[Spread Applied] symbol=${symbol}, type=${type}, mid=${currentPrice}, spread_pips=${spreadPips}, spread_in_price=${spreadInPrice}, entry=${type.toUpperCase() === 'BUY' ? currentPrice + spreadInPrice : currentPrice - spreadInPrice}`);
 
     // Validate TP/SL against current market price
     if (take_profit !== undefined && take_profit !== null && take_profit !== '') {
@@ -223,20 +240,14 @@ const placeOrder = async (req, res) => {
       // 🔥 CRITICAL VALIDATION (Your Requirement)
       // SL PnL must be less than spread cost
       // (i.e., loss must exceed spread cost)
-      const [spreadRows] = await queryDatabase(
-        `SELECT spread FROM ${TABLES.ADMIN_SPREAD} WHERE symbol = ?`,
-        [symbol]
-      );
-
-      if (!spreadRows.length) {
+      // Use spreadPips from above — already includes user-specific override if exists
+      if (!spreadPips || spreadPips <= 0) {
         return res.status(400).json({
           status: 'error',
           error: 'SPREAD_NOT_FOUND',
           message: `Spread not configured for ${symbol}`
         });
       }
-
-      const spreadPips = parseFloat(spreadRows[0].spread);
 
         // const rawSymbol = symbol.toUpperCase().replace("/", ""); // ! ADD '/' To the B_PAIR
         const jpyPairs = ['USD/JPY', 'EUR/JPY', 'GBP/JPY', 'AUD/JPY', 'NZD/JPY', 'CAD/JPY', 'CHF/JPY']; // !JPY pairs
@@ -603,7 +614,9 @@ const placeOrder = async (req, res) => {
         order_status: orderStatus,
         // spread_applied: spreadInPrice,
         current_price: currentPrice,
-        spreadCostUsd: parseFloat(spreadCostUsd).toFixed(5)  
+        spreadCostUsd: parseFloat(spreadCostUsd).toFixed(5),
+        spread_pips: spreadPips,
+        spread_in_price: spreadInPrice
       }
     });
 
@@ -646,7 +659,16 @@ const triggerCommission = async (trade_id, ib_commission_usd) => {
     const [ibRows] = await queryDatabase(`SELECT ib_status FROM ${TABLES.REGISTER} WHERE id = ?`, [referred_by_id]); // Check if IB is active or not
     if (!ibRows.length || ibRows[0].ib_status !== "active") return;
 
-    const commission = ib_commission_usd;
+    const commission = Number(ib_commission_usd);
+
+    if (!Number.isFinite(commission)) {
+      console.error("Invalid commission amount", {
+        trade_id,
+        ib_commission_usd,
+      });
+      return;
+    }
+
     console.log("Triggering IB Commission", { trade_id, user_id: order.user_id, referred_by_id, lot_size: order.lot_size, commission: commission.toFixed(2) });
 
     await queryDatabase(`INSERT INTO ${TABLES.ADMIN_IB_AMOUNT} (ib_id, trade_id, user_id, commission_amount, created_at) VALUES (?, ?, ?, ?, NOW())`, [referred_by_id, trade_id, order.user_id, commission]);
@@ -1441,6 +1463,78 @@ const getOrdersByUserID = async (req, res) => {
   }
 };
 
+// ✅ HELPER FUNCTION: Validate and Activate Pending Orders with Margin Revalidation
+const validateAndActivatePendingOrder = async (user_id, trade_id, required_margin, entry_price, symbol) => {
+  try {
+    // START TRANSACTION with row-level lock
+    await queryDatabase('START TRANSACTION');
+
+    // Step 1: Lock wallet
+    const [walletData] = await queryDatabase(
+      `SELECT wallet_balance FROM ${TABLES.LIVE_USERS_WALLET} WHERE user_id = ? FOR UPDATE`,
+      [user_id]
+    );
+
+    if (!walletData || walletData.length === 0) {
+      await queryDatabase('ROLLBACK');
+      return { success: false, error: 'WALLET_NOT_FOUND' };
+    }
+
+    const wallet_balance = parseFloat(walletData[0].wallet_balance);
+
+    // Step 2: Calculate current free margin (excluding this order since it's still pending)
+    const [usedMarginData] = await queryDatabase(
+      `SELECT SUM(used_margin) as total_used_margin FROM ${TABLES.LIVE_USERS_ORDERS} 
+       WHERE user_id = ? AND order_status = 'active'`,
+      [user_id]
+    );
+
+    const total_used_margin = (usedMarginData && usedMarginData.length > 0 && usedMarginData[0].total_used_margin)
+      ? parseFloat(usedMarginData[0].total_used_margin)
+      : 0;
+
+    const free_margin = wallet_balance - total_used_margin;
+
+    // Step 3: Check if we have sufficient margin NOW
+    if (free_margin < required_margin) {
+      await queryDatabase('ROLLBACK');
+      console.log(`[Pending Order Margin Check] Trade ${trade_id} insufficient margin. Free: ${free_margin.toFixed(2)}, Required: ${required_margin.toFixed(2)}`);
+      return { success: false, reason: 'INSUFFICIENT_MARGIN' };
+    }
+
+    // Step 4: Activate the order (only after validation passes)
+    const activationTime = toUTC();
+    await queryDatabase(
+      `UPDATE ${TABLES.LIVE_USERS_ORDERS} 
+       SET order_status = 'active', 
+           entry_price = ?, 
+           used_margin = ?,
+           entry_time = ?
+       WHERE trade_id = ? AND user_id = ? AND order_status = 'pending'`,
+      [entry_price, required_margin, activationTime, trade_id, user_id]
+    );
+
+    // ✅ Commit transaction after successful activation
+    await queryDatabase('COMMIT');
+
+    console.log(`[Pending Order Activated] Trade ${trade_id} - Margin reserved: ${required_margin.toFixed(2)}`);
+    
+    // Activation succeeded - trigger wallet update
+    await onTradeOpen(user_id, required_margin);
+    
+    return { success: true };
+    
+  } catch (err) {
+    try {
+      await queryDatabase('ROLLBACK');
+    } catch (rollbackErr) {
+      console.error(`[Rollback Error] Trade ${trade_id}:`, rollbackErr);
+    }
+    console.error(`[Activation Validation Error] Trade ${trade_id}:`, err);
+    return { success: false, error: 'DATABASE_ERROR' };
+  }
+};
+
 const processPendingLimitOrders = async () => {
   // Get all pending limit or advanced orders
   const [pendingOrders] = await queryDatabase(
@@ -1449,64 +1543,82 @@ const processPendingLimitOrders = async () => {
   if (!pendingOrders.length) return;
   
   for (const order of pendingOrders) {
-    const priceObj = forgePriceStore.get(order.symbol);
-    if (!priceObj) continue;
-    // 1forge: .p is mid
-    const currentMarket = parseFloat(priceObj.p || priceObj.price);
-    const type = order.type.toUpperCase();
-    const isLimit = order.order_type === 'limit';
-    const isAdvanced = order.order_type === 'advanced';
-    
-    let shouldTrigger = false;
-    const entryPrice = Number(order.entry_price);
+    try {
+      const priceObj = forgePriceStore.get(order.symbol);
+      if (!priceObj) continue;
+      
+      const currentMarket = parseFloat(priceObj.p || priceObj.price);
+      const type = order.type.toUpperCase();
+      const isLimit = order.order_type === 'limit';
+      const isAdvanced = order.order_type === 'advanced';
+      
+      // Step 1: Check if trigger condition is met
+      let shouldTrigger = false;
+      
+      if (isLimit) {
+        if (type === 'BUY' && currentMarket <= Number(order.entry_price)) shouldTrigger = true;
+        if (type === 'SELL' && currentMarket >= Number(order.entry_price)) shouldTrigger = true;
+      } else if (isAdvanced) {
+        if (type === 'BUY' && currentMarket >= Number(order.entry_price)) shouldTrigger = true;
+        if (type === 'SELL' && currentMarket <= Number(order.entry_price)) shouldTrigger = true;
+      }
+      
+      if (!shouldTrigger) continue;
 
-    if (isLimit) {
-      // Limit: Buy when current <= trigger, Sell when current >= trigger
-      if (type === 'BUY' && currentMarket <= Number(order.entry_price)) shouldTrigger = true;
-      if (type === 'SELL' && currentMarket >= Number(order.entry_price)) shouldTrigger = true;
+      // ✅ CRITICAL FIX: Revalidate margin before activation
+      // Step 2: Recalculate entry price with latest spread
+      const spreadPips = await getSpread(order.user_id, order.symbol);
+      const spreadInPrice = getSpreadInPrice(order.symbol, spreadPips);
+      
+      let realEntryPrice;
+      if (type === 'BUY') {
+        realEntryPrice = parseFloat(order.entry_price) + parseFloat(spreadInPrice);
+        realEntryPrice = parseFloat(realEntryPrice.toFixed(order.symbol === 'XAU/USD' ? 2 : 5));
+      } else {
+        realEntryPrice = parseFloat(order.entry_price) - parseFloat(spreadInPrice);
+        realEntryPrice = parseFloat(realEntryPrice.toFixed(order.symbol === 'XAU/USD' ? 2 : 5));
+      }
 
-    } else if (isAdvanced) {
-      if (type === 'BUY' && currentMarket >= Number(order.entry_price)) shouldTrigger = true;
-      if (type === 'SELL' && currentMarket <= Number(order.entry_price)) shouldTrigger = true;
+      // Step 3: Recalculate required margin using latest entry price
+      const [, quote] = order.symbol.split('/');
+      const conversionRateUsed = getUsdConversionRate(quote);
+      
+      const rawSymbol = order.symbol.toUpperCase().replace("/", "");
+      const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase() === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
+      order.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER: order.symbol.toUpperCase() === 'XCU/USD' ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() === 'DXY' || order.symbol.toUpperCase() === 'US/OIL' || order.symbol.toUpperCase() === 'UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
+      
+      const requiredMargin = (order.lot_size * contractSize * realEntryPrice) / conversionRateUsed / LEVERAGE;
+
+      // Step 4-7: Validate margin and activate if sufficient
+      const activationResult = await validateAndActivatePendingOrder(
+        order.user_id,
+        order.trade_id,
+        requiredMargin,
+        realEntryPrice,
+        order.symbol
+      );
+
+      if (!activationResult.success) {
+        console.log(`[Pending Order] Trade ${order.trade_id} cannot activate yet - insufficient margin. Keeping pending.`);
+        // Order stays pending - do not cancel or reject
+        continue;
+      }
+
+      // Step 8: Only if activation succeeded, proceed with existing logic
+      const [commissionPercent] = await queryDatabase(`SELECT ib_commission_percentage FROM ${TABLES.ADMIN_SPREAD} WHERE symbol = ?`, [order.symbol]);
+      const spreadPriceValue = spreadInPrice;
+      const spreadCost = spreadPriceValue * contractSize * order.lot_size;
+      const spreadCostUsd = quote === 'USD' ? spreadCost : spreadCost / conversionRateUsed;
+      const ib_commission_usd = spreadCostUsd / 100 * (commissionPercent.length ? parseFloat(commissionPercent[0].ib_commission_percentage).toFixed(2) : 0);
+
+      console.log(`[Pending Order Activated] Trade ${order.trade_id} - Entry: ${realEntryPrice}, Margin: ${requiredMargin.toFixed(2)}`);
+      
+      await triggerCommission(order.trade_id, ib_commission_usd);
+
+    } catch (err) {
+      console.error(`[Pending Order Activation Error] Trade ${order.trade_id}:`, err);
+      // Log error but do not modify order - let it retry next cycle
     }
-    if (!shouldTrigger) continue;
-
-    // Spread logic
-    const spreadPips = getSpread(order.symbol);
-    const spreadInPrice = getSpreadInPrice(order.symbol, spreadPips);
-
-    // Apply spread on activation
-    let realEntryPrice;
-    if (type === 'BUY') {
-      realEntryPrice = parseFloat(order.entry_price) + parseFloat(spreadInPrice);
-      realEntryPrice = parseFloat(realEntryPrice.toFixed(order.symbol === 'XAU/USD' ? 2 : 5));
-    } else {
-      realEntryPrice = parseFloat(order.entry_price) - parseFloat(spreadInPrice);
-      realEntryPrice = parseFloat(realEntryPrice.toFixed(order.symbol === 'XAU/USD' ? 2 : 5));
-    }
-
-    const [, quote] = order.symbol.split('/');
-    const conversionRateUsed = getUsdConversionRate(quote);
-    console.log("Conversion Rate",conversionRateUsed);
-
-    const rawSymbol = order.symbol.toUpperCase().replace("/", "");
-    const contractSize = (order.symbol.toUpperCase() === 'XAU/USD' || order.symbol.toUpperCase() === 'XPD/USD' || order.symbol.toUpperCase === 'XPT/USD') ? CONTRACT_SIZE_XAUUSD : B_PAIR.includes(rawSymbol) ? CONTRACT_SIZE_BINANCE :
-    order.symbol.toUpperCase() === 'XAG/USD' ? CONTRACT_SIZE_SILVER: order.symbol.toUpperCase() === 'XCU/USD'  ? CONTRACT_SIZE_COPPER : (order.symbol.toUpperCase() ==='DXY' || order.symbol.toUpperCase() ==='US/OIL' || order.symbol.toUpperCase() ==='UK/OIL') ? CONTRACT_SIZE_DXY : CONTRACT_SIZE;
-    const usedMargin = (order.lot_size * contractSize * realEntryPrice) / conversionRateUsed / LEVERAGE;
-
-     // IB Commission Calculation
-    const [commissionPercent] = await queryDatabase(`SELECT ib_commission_percentage FROM ${TABLES.ADMIN_SPREAD} WHERE symbol = ?`, [order.symbol]);
-    const spreadPriceValue = spreadInPrice;
-    const spreadCost = spreadPriceValue * contractSize * order.lot_size;
-    const spreadCostUsd = quote === 'USD' ? spreadCost : spreadCost / conversionRateUsed
-    const ib_commission_usd = spreadCostUsd / 100 * (commissionPercent.length ? parseFloat(commissionPercent[0].ib_commission_percentage).toFixed(2) : 0);
-    console.log("Pending commission", ib_commission_usd)
-
-    // entry_time stays as originally set (request time)
-    await queryDatabase(`UPDATE ${TABLES.LIVE_USERS_ORDERS} SET order_status = 'active', entry_price = ?, used_margin = ? WHERE trade_id = ?`, [realEntryPrice, usedMargin, order.trade_id]);
-
-    console.log(`Pending position triggered: ${order.trade_id} (${order.order_type})`);
-    await triggerCommission(order.trade_id, ib_commission_usd)
   }
 };
 

@@ -162,14 +162,217 @@ const updateSymbol = async (req, res) => {
   }
 }
 
+// Update only spread for individual user - separate endpoint for spread only update
+const updateSpread = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { spread } = req.body;
+
+    if (!id) {
+      return res.status(400).json({
+        status: "error",
+        message: "User ID is required",
+      });
+    }
+
+    if (spread === undefined || spread === null || spread === '') {
+      return res.status(400).json({
+        status: "error",
+        message: "spread value is required",
+      });
+    }
+
+    const spreadValue = Number(spread);
+    if (isNaN(spreadValue) || spreadValue < 0) {
+      return res.status(400).json({
+        status: "error",
+        message: "spread must be a valid non-negative number",
+      });
+    }
+
+    // Check if user exists
+    const [userRows] = await queryDatabase(
+      `SELECT id, spread FROM ${TABLES.REGISTER} WHERE id = ?`,
+      [id]
+    );
+
+    if (!userRows || userRows.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        message: "User not found",
+      });
+    }
+
+    // Update spread for this individual user
+    const [result] = await queryDatabase(
+      `UPDATE ${TABLES.REGISTER} SET spread = ? WHERE id = ?`,
+      [spreadValue, id]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(400).json({
+        status: "error",
+        message: "Failed to update spread",
+      });
+    }
+
+    return res.json({
+      status: "success",
+      message: `Spread updated to ${spreadValue} for user ${id}`,
+      previous_spread: userRows[0].spread,
+      new_spread: spreadValue,
+    });
+
+  } catch (error) {
+    console.error("updateSpread error:", error);
+    return res.status(500).json({
+      status: "error",
+      message: "Failed to update spread",
+      error: error.message,
+    });
+  }
+};
+
+// ============ PER-PAIR SPREAD MANAGEMENT START ============
+
+// Get all global spreads with user's individual overrides
+const getUserSpreads = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ status: "error", message: "User ID is required" });
+    }
+
+    // Get all global spreads - change 'spreads' table name if your table name is different
+    const [globalSpreads] = await queryDatabase(
+      `SELECT id, symbol, spread, status, ib_commission_percentage, category, created_at FROM spread WHERE status = 'active' ORDER BY id ASC`
+    );
+
+    // Get user's individual spreads from user_spreads table
+    const [userSpreads] = await queryDatabase(
+      `SELECT spread_id, symbol, spread FROM user_spreads WHERE user_id = ?`,
+      [id]
+    );
+
+    // Map user spreads by spread_id for quick lookup
+    const userSpreadMap = {};
+    if (userSpreads && userSpreads.length > 0) {
+      userSpreads.forEach(us => {
+        userSpreadMap[us.spread_id] = us.spread;
+      });
+    }
+
+    // Merge: for each global spread, attach user's individual spread if exists
+    const mergedData = globalSpreads.map(gs => ({
+      ...gs,
+      user_spread: userSpreadMap[gs.id] !== undefined ? userSpreadMap[gs.id] : null
+    }));
+
+    return res.json({
+      status: "success",
+      data: mergedData,
+    });
+
+  } catch (error) {
+    console.error("getUserSpreads error:", error);
+    return res.status(500).json({ status: "error", message: "Failed to fetch spreads" });
+  }
+};
+
+// Set individual spread for a specific pair for a user (upsert)
+const setUserSpread = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { spread_id, symbol, spread } = req.body;
+
+    if (!id || !spread_id || !symbol) {
+      return res.status(400).json({ status: "error", message: "User ID, Spread ID and Symbol are required" });
+    }
+
+    if (spread === undefined || spread === null || spread === '') {
+      return res.status(400).json({ status: "error", message: "Spread value is required" });
+    }
+
+    const spreadValue = Number(spread);
+    if (isNaN(spreadValue) || spreadValue < 0) {
+      return res.status(400).json({ status: "error", message: "Spread must be a valid non-negative number" });
+    }
+
+    // Check if user_spreads row already exists for this user + spread_id
+    const [existing] = await queryDatabase(
+      `SELECT id FROM user_spreads WHERE user_id = ? AND spread_id = ?`,
+      [id, spread_id]
+    );
+
+    if (existing && existing.length > 0) {
+      // Update existing individual spread
+      await queryDatabase(
+        `UPDATE user_spreads SET spread = ?, symbol = ? WHERE user_id = ? AND spread_id = ?`,
+        [spreadValue, symbol, id, spread_id]
+      );
+    } else {
+      // Insert new individual spread
+      await queryDatabase(
+        `INSERT INTO user_spreads (user_id, spread_id, symbol, spread) VALUES (?, ?, ?, ?)`,
+        [id, spread_id, symbol, spreadValue]
+      );
+    }
+
+    return res.json({
+      status: "success",
+      message: `Spread updated to ${spreadValue} for ${symbol}`,
+    });
+
+  } catch (error) {
+    console.error("setUserSpread error:", error);
+    return res.status(500).json({ status: "error", message: "Failed to set spread" });
+  }
+};
+
+// Remove individual spread for a pair (reset to global default)
+const removeUserSpread = async (req, res) => {
+  try {
+    const { id, spreadId } = req.params;
+
+    if (!id || !spreadId) {
+      return res.status(400).json({ status: "error", message: "User ID and Spread ID are required" });
+    }
+
+    const [result] = await queryDatabase(
+      `DELETE FROM user_spreads WHERE user_id = ? AND spread_id = ?`,
+      [id, spreadId]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ status: "error", message: "No individual spread found to remove" });
+    }
+
+    return res.json({
+      status: "success",
+      message: "Individual spread removed, now using global default",
+    });
+
+  } catch (error) {
+    console.error("removeUserSpread error:", error);
+    return res.status(500).json({ status: "error", message: "Failed to remove spread" });
+  }
+};
+
+// ============ PER-PAIR SPREAD MANAGEMENT END ============
+
+
 module.exports = {
   SPREAD_VALUES,
   loadSpreadValuesFromDB,
   getSpread,
+  updateSpread,
   getSpreadInPrice,
   createSymbol,
   ViewSymbol,
   ViewSymbolById,
-  updateSymbol
+  updateSymbol,
+  getUserSpreads,
+  setUserSpread,
+  removeUserSpread,
 };
 
