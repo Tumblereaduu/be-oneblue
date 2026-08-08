@@ -134,12 +134,12 @@ app.use('/api/ib',ibRoutes);
 app.use('/api/ib/kyc',ibkycRoutes);
 
 // ─── Insights Admin Auth ───
-const insightsAdminRoutes = require('./routes/insights/insightsAdminRoutes');
-app.use('/api/insights-admin', insightsAdminRoutes);
+// const insightsAdminRoutes = require('./routes/insights/insightsAdminRoutes');
+// app.use('/api/insights-admin', insightsAdminRoutes);
 
-// ─── Insights (Signals & News) ───
-const insightsRoutes = require('./routes/insights/insightsRoutes');
-app.use('/api/insights', insightsRoutes);
+// // ─── Insights (Signals & News) ───
+// const insightsRoutes = require('./routes/insights/insightsRoutes');
+// app.use('/api/insights', insightsRoutes);
 
 
 init1ForgeSocketConn(io, API_KEY);

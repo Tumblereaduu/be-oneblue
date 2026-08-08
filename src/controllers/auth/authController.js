@@ -754,7 +754,22 @@ const login = async (req, res) => {
       { expiresIn: process.env.JWT_EXPIRE || "12h" }
     );
 
-    console.log("token", token)
+    console.log("=== LOGIN JWT CREATION ===");
+    console.log("User from database:", {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      token_version: user.token_version,
+      token_version_type: typeof user.token_version
+    });
+    console.log("JWT Payload being signed:", { 
+      id: user.id, 
+      email: user.email, 
+      username: user.username, 
+      tokenVersion: user.token_version || 1 
+    });
+    console.log("Token created:", token);
+    console.log("JWT_EXPIRE:", process.env.JWT_EXPIRE || "12h");
 
     // Store value in users_login table
     const loginSource = req.body.login_source || "website";
@@ -870,6 +885,11 @@ const authMiddleware = async (req, res, next) => {
     // Verify token
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
+    console.log("=== authMiddleware DEBUG ===");
+    console.log("Decoded JWT:", JSON.stringify(decoded, null, 2));
+    console.log("JWT tokenVersion:", decoded.tokenVersion);
+    console.log("JWT tokenVersion type:", typeof decoded.tokenVersion);
+
     // DB user status check
     const [rows] = await queryDatabase(
       `SELECT id, username, email, user_status, token_version
@@ -878,7 +898,10 @@ const authMiddleware = async (req, res, next) => {
       [decoded.id]
     );
 
+    console.log("Database query result:", JSON.stringify(rows, null, 2));
+
     if (!rows || rows.length === 0) {
+      console.log("❌ User not found in database");
       return res.status(401).json({
         status: "error",
         error: "USER_NOT_FOUND",
@@ -887,9 +910,13 @@ const authMiddleware = async (req, res, next) => {
     }
 
     const user = rows[0];
+    console.log("DB token_version:", user.token_version);
+    console.log("DB token_version type:", typeof user.token_version);
+
     const userStatus = String(user.user_status || "").toLowerCase();
 
     if (userStatus !== "active") {
+      console.log("❌ User account is not active:", userStatus);
       return res.status(403).json({
         status: "error",
         error: "INACTIVE_ACCOUNT",
@@ -901,13 +928,19 @@ const authMiddleware = async (req, res, next) => {
     const jwtTokenVersion = decoded.tokenVersion || 1;
     const dbTokenVersion = user.token_version || 1;
 
+    console.log("Comparison: JWT tokenVersion (" + jwtTokenVersion + ") !== DB token_version (" + dbTokenVersion + ") ?");
+    console.log("Result of comparison:", jwtTokenVersion !== dbTokenVersion);
+
     if (jwtTokenVersion !== dbTokenVersion) {
+      console.log("❌ Token version mismatch - rejecting token");
       return res.status(401).json({
         status: "error",
         error: "SESSION_EXPIRED",
         message: "Your session has expired. Please log in again.",
       });
     }
+
+    console.log("✅ Authentication passed");
 
     req.user = {
       id: user.id,

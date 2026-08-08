@@ -552,3 +552,16 @@ ALTER TABLE live_users_orders ADD COLUMN trade_source VARCHAR(50) DEFAULT 'websi
 ALTER TABLE live_users_orders ADD COLUMN close_source VARCHAR(50) DEFAULT NULL COMMENT 'website or mobile_app - which platform closed the trade';
 
 ALTER TABLE users_login ADD COLUMN login_source VARCHAR(50) DEFAULT 'website' COMMENT 'website or mobile_app';
+
+ALTER TABLE payment_method_admin
+ADD COLUMN nickname VARCHAR(100) NULL AFTER payment_mode;
+
+CREATE TABLE `user_spreads` (
+  `id` bigint(20) NOT NULL,
+  `user_id` bigint(20) NOT NULL,
+  `symbol` varchar(30) NOT NULL,
+  `spread_id` int(11) DEFAULT NULL,
+  `spread` decimal(10,2) NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+);
